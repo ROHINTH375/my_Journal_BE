@@ -12,6 +12,24 @@ services:
         sync: false
       - key: CLIENT_URL
         sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: OJS_URL
+        sync: false
+      - key: OJS_JOURNAL_PATH
+        value: crossfield
+      - key: OJS_API_KEY
+        sync: false
+      - key: OJS_SYNC_SUBMISSIONS
+        value: "false"
+      - key: OJS_SYNC_INTERVAL_MS
+        value: "60000"
+      - key: OJS_WEBHOOK_SECRET
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        value: editorial@crossfieldjournal.org
       - key: GITHUB_DISPATCH_TOKEN
         sync: false
       - key: NODE_ENV

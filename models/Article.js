@@ -18,7 +18,10 @@ const ArticleSchema = new mongoose.Schema({
   receivedDate: { type: Date, default: null },
   acceptedDate: { type: Date, default: null },
   publishedDate: { type: Date, required: true },
-  fileId: { type: mongoose.Schema.Types.ObjectId, default: null }
+  fileId: { type: mongoose.Schema.Types.ObjectId, default: null },
+  ojsSubmissionId: { type: Number, default: null, index: true },
+  ojsPdfUrl: { type: String, default: '' },
+  ojsUrl: { type: String, default: '' }
 }, { timestamps: true });
 
 ArticleSchema.index({ issue: 1, articleNumber: 1 }, { unique: true });

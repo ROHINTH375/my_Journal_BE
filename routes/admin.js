@@ -8,6 +8,7 @@ const User = require('../models/User');
 const ReviewAssignment = require('../models/ReviewAssignment');
 const { notify } = require('../utils/notify');
 const { sendReviewerAssignedEmail } = require('../utils/email');
+const { syncFromOjs } = require('../utils/ojs');
 
 router.use(auth);
 
@@ -214,7 +215,8 @@ router.post('/submissions/:id/reviewers', async (req, res) => {
     });
 
     try {
-      await sendReviewerAssignedEmail(reviewer.email, submission.title, `${process.env.FRONTEND_URL}/dashboard`);
+      const feBase = (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'http://localhost:3000').replace(/\/+$/, '');
+      await sendReviewerAssignedEmail(reviewer.email, submission.title, `${feBase}/dashboard`);
     } catch (emailErr) {
       // Assignment itself succeeded (DB + in-app notification) — a failed
       // email shouldn't roll that back, just surface it in the response.
@@ -288,6 +290,19 @@ router.post('/rebuild-site', async (req, res) => {
   } catch (err) {
     console.error(err.message);
     res.status(500).json({ msg: 'Failed to trigger rebuild' });
+  }
+});
+
+// @route   POST api/admin/ojs/sync
+// @desc    Pull published issues and articles from OJS into MongoDB
+router.post('/ojs/sync', async (req, res) => {
+  try {
+    const forceRefreshFiles = Boolean(req.body?.forceRefreshFiles);
+    const result = await syncFromOjs({ forceRefreshFiles });
+    res.json(result);
+  } catch (err) {
+    console.error('OJS sync failed:', err.message);
+    res.status(err.status || 500).json({ msg: err.message });
   }
 });
 

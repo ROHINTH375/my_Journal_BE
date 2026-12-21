@@ -32,7 +32,9 @@ const SubmissionSchema = new mongoose.Schema({
   // Set once, the first time status transitions to 'accepted' — carried
   // over to the published Article's receivedDate/acceptedDate so real
   // articles can show a genuine review timeline (DOAJ recommends this).
-  acceptedDate: { type: Date, default: null }
+  acceptedDate: { type: Date, default: null },
+  ojsSubmissionId: { type: Number, default: null, index: true },
+  ojsUrl: { type: String, default: '' }
 }, { timestamps: true });
 
 SubmissionSchema.statics.STATUSES = STATUSES;

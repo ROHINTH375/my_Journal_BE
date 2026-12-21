@@ -28,9 +28,9 @@ async function sendEmail({ to, subject, html }) {
 function sendPasswordResetEmail(to, resetUrl) {
   return sendEmail({
     to,
-    subject: 'Reset your Lattice password',
+    subject: 'Reset your Crossfield password',
     html: `
-      <p>Someone requested a password reset for this Lattice account.</p>
+      <p>Someone requested a password reset for this Crossfield account.</p>
       <p><a href="${resetUrl}">Click here to set a new password</a>. This link expires in 1 hour.</p>
       <p>If you didn't request this, you can ignore this email.</p>
     `
@@ -42,7 +42,7 @@ function sendReviewerAssignedEmail(to, submissionTitle, dashboardUrl) {
     to,
     subject: 'You have been assigned a manuscript to review',
     html: `
-      <p>You've been assigned to review <strong>${submissionTitle}</strong> for Lattice.</p>
+      <p>You've been assigned to review <strong>${submissionTitle}</strong> for Crossfield.</p>
       <p><a href="${dashboardUrl}">View it on your dashboard</a>.</p>
     `
   });

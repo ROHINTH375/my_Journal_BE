@@ -34,6 +34,12 @@ app.use(cookieParser());
 
 const allowedOrigins = [
   process.env.CLIENT_URL,
+  process.env.FRONTEND_URL,
+  process.env.OJS_URL,
+  process.env.OJS_PUBLIC_URL,
+  'https://crossfieldjournal.org',
+  'https://www.crossfieldjournal.org',
+  'https://ojs.crossfieldjournal.org',
   'https://rohinth375.github.io',
   'https://journalwebsite1904-one.vercel.app',
   'http://localhost:3000'
@@ -96,6 +102,19 @@ app.use('/api/files', require('./routes/files'));
 app.use('/api/submissions', require('./routes/submissions'));
 app.use('/api/admin', require('./routes/admin'));
 app.use('/api/notifications', require('./routes/notifications'));
+app.use('/api/ojs', require('./routes/ojs'));
+
+const { getOjsConfig, syncFromOjs } = require('./utils/ojs');
+
+app.get('/api/health', (req, res) => {
+  const ojs = getOjsConfig();
+  res.json({
+    ok: true,
+    mongoConnected: mongoose.connection.readyState === 1,
+    ojsConfigured: ojs.configured,
+    ojsApiConfigured: ojs.apiConfigured
+  });
+});
 
 // Catches multer errors (bad file type, too large) and the CORS rejection
 // thrown in the origin callback above, so they come back as JSON instead of
@@ -144,4 +163,13 @@ io.on('connection', (socket) => {
 app.set('io', io);
 
 const PORT = process.env.PORT || 5000;
-server.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+server.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`);
+  const intervalMs = Number(process.env.OJS_SYNC_INTERVAL_MS || 0);
+  const ojs = getOjsConfig();
+  if (intervalMs > 0 && ojs.apiConfigured) {
+    setInterval(() => {
+      syncFromOjs().catch((err) => console.error('Scheduled OJS sync failed:', err.message));
+    }, intervalMs);
+  }
+});

@@ -16,10 +16,11 @@ const ROLES = ['author', 'reviewer'];
 const MAX_KEYWORDS = 8;
 
 function setUserCookie(res, token) {
+  const isProd = process.env.NODE_ENV === 'production';
   res.cookie('user_token', token, {
     httpOnly: true,
-    secure: true,
-    sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+    secure: isProd,
+    sameSite: isProd ? 'none' : 'lax',
     maxAge: 4 * 24 * 60 * 60 * 1000
   });
 }
@@ -129,10 +130,11 @@ router.post('/login', async (req, res) => {
 
 // @route   POST api/users/logout
 router.post('/logout', (req, res) => {
+  const isProd = process.env.NODE_ENV === 'production';
   res.cookie('user_token', '', {
     httpOnly: true,
-    secure: true,
-    sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+    secure: isProd,
+    sameSite: isProd ? 'none' : 'lax',
     expires: new Date(0)
   });
   res.json({ msg: 'Logged out successfully' });
@@ -223,7 +225,8 @@ router.post('/password/forgot', async (req, res) => {
     user.resetTokenExpires = new Date(Date.now() + 60 * 60 * 1000);
     await user.save();
 
-    const resetUrl = `${process.env.FRONTEND_URL}/reset-password?token=${rawToken}&email=${encodeURIComponent(email)}`;
+    const feBase = (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'http://localhost:3000').replace(/\/+$/, '');
+    const resetUrl = `${feBase}/reset-password?token=${rawToken}&email=${encodeURIComponent(email)}`;
     await sendPasswordResetEmail(email, resetUrl);
 
     res.json(generic);

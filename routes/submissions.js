@@ -5,11 +5,12 @@ const upload = require('../utils/upload');
 const { uploadBuffer } = require('../utils/gridfs');
 const userAuth = require('../middleware/userAuth');
 const { requireRole } = userAuth;
+const { pushSubmissionToOjs } = require('../utils/ojs');
 
 function generateReferenceId() {
   const year = new Date().getFullYear();
   const rand = Math.floor(1000 + Math.random() * 9000);
-  return `LAT-${year}-${rand}`;
+  return `CF-${year}-${rand}`;
 }
 
 // @route   POST api/submissions
@@ -61,7 +62,35 @@ router.post('/', userAuth, requireRole('author'), upload.single('manuscript'), a
 
     await submission.save();
 
-    res.status(201).json({ referenceId: submission.referenceId });
+    let ojsWarning = null;
+    try {
+      const ojsResult = await pushSubmissionToOjs({
+        title,
+        abstract,
+        keywords: parsedKeywords,
+        authors: parsedAuthors,
+        fileBuffer: req.file.buffer,
+        fileName: req.file.originalname,
+        mimeType: req.file.mimetype
+      });
+      if (ojsResult) {
+        submission.ojsSubmissionId = ojsResult.ojsSubmissionId;
+        submission.ojsUrl = ojsResult.ojsUrl;
+        await submission.save();
+      }
+    } catch (ojsErr) {
+      // Submission is already saved in MongoDB; surface OJS forwarding issues
+      // without discarding the author's submission.
+      console.error('OJS submission forwarding failed:', ojsErr.message);
+      ojsWarning = ojsErr.message;
+    }
+
+    res.status(201).json({
+      referenceId: submission.referenceId,
+      ojsSubmissionId: submission.ojsSubmissionId || null,
+      ojsUrl: submission.ojsUrl || null,
+      ...(ojsWarning ? { ojsWarning } : {})
+    });
   } catch (err) {
     console.error(err.message);
     res.status(500).send('Server error');

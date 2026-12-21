@@ -6,10 +6,11 @@ const Editor = require('../models/Editor');
 const auth = require('../middleware/auth');
 
 function setTokenCookie(res, token) {
+  const isProd = process.env.NODE_ENV === 'production';
   res.cookie('token', token, {
     httpOnly: true,
-    secure: true, // required for cross-origin cookies (GitHub Pages -> Render)
-    sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+    secure: isProd, // required for cross-origin cookies in production (HTTPS)
+    sameSite: isProd ? 'none' : 'lax',
     maxAge: 4 * 24 * 60 * 60 * 1000
   });
 }
@@ -51,10 +52,11 @@ router.post('/login', async (req, res) => {
 // @desc    Clear the auth cookie
 // @access  Public
 router.post('/logout', (req, res) => {
+  const isProd = process.env.NODE_ENV === 'production';
   res.cookie('token', '', {
     httpOnly: true,
-    secure: true,
-    sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+    secure: isProd,
+    sameSite: isProd ? 'none' : 'lax',
     expires: new Date(0)
   });
   res.json({ msg: 'Logged out successfully' });

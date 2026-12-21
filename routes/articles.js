@@ -17,7 +17,9 @@ function serializeArticle(article) {
     articleNumber: article.articleNumber,
     pages: article.pages,
     publishedDate: article.publishedDate,
-    fileUrl: article.fileId ? `/api/files/${article.fileId}` : null
+    fileUrl: article.fileId ? `/api/files/${article.fileId}` : (article.ojsPdfUrl || null),
+    ojsSubmissionId: article.ojsSubmissionId || null,
+    ojsUrl: article.ojsUrl || null
   };
 }
 
