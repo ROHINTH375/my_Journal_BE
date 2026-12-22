@@ -8,7 +8,7 @@ const User = require('../models/User');
 const ReviewAssignment = require('../models/ReviewAssignment');
 const { notify } = require('../utils/notify');
 const { sendReviewerAssignedEmail } = require('../utils/email');
-const { syncFromOjs } = require('../utils/ojs');
+const { syncFromOjs, normalizeArticleType } = require('../utils/ojs');
 
 router.use(auth);
 
@@ -112,7 +112,7 @@ router.post('/submissions/:id/publish', async (req, res) => {
       return res.status(400).json({ msg: 'Only an accepted submission can be published' });
     }
 
-    const { issueId, articleNumber, pages, doi, publishedDate, abstractExcerpt } = req.body;
+    const { issueId, articleNumber, pages, doi, publishedDate, abstractExcerpt, articleType } = req.body;
     if (!issueId || !articleNumber || !pages) {
       return res.status(400).json({ msg: 'issueId, articleNumber, and pages are required' });
     }
@@ -135,6 +135,10 @@ router.post('/submissions/:id/publish', async (req, res) => {
       abstractExcerpt: abstractExcerpt || `${submission.abstract.slice(0, 220)}...`,
       keywords: submission.keywords,
       doi: doi || '',
+      articleType: normalizeArticleType(articleType || submission.articleType),
+      openAccess: true,
+      license: 'CC BY 4.0',
+      licenseUrl: 'https://creativecommons.org/licenses/by/4.0/',
       issue: issue._id,
       articleNumber,
       pages,

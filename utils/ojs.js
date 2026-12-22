@@ -262,10 +262,22 @@ function findPdfGalley(publication, submissionId, cfg) {
   };
 }
 
+function normalizeArticleType(raw) {
+  const val = String(raw || '').trim();
+  if (!val) return 'Original Research Article';
+  const lower = val.toLowerCase();
+  if (lower === 'research-article' || lower === 'articles' || lower.includes('original research') || lower === 'research article') {
+    return 'Original Research Article';
+  }
+  if (lower.includes('review')) return 'Review Article';
+  if (lower.includes('perspective')) return 'Perspective Article';
+  return val;
+}
+
 /**
  * Map an OJS submission/publication object into our MongoDB Article shape.
  */
-function mapOjsArticle(submission, issueDoc, index, cfg = getOjsConfig()) {
+function mapOjsArticle(submission, issueDoc, index, cfg = getOjsConfig(), sectionMap = {}) {
   const pub = pickCurrentPublication(submission) || {};
   const submissionId = Number(submission.id || pub.submissionId);
   const title = pickLocale(pub.title || pub.fullTitle, cfg.locale) || `Untitled Article ${submissionId}`;
@@ -289,11 +301,19 @@ function mapOjsArticle(submission, issueDoc, index, cfg = getOjsConfig()) {
 
   const keywords = normalizeKeywords(pub.keywords, cfg.locale);
   const doi = pub.doiObject?.doi || pub['pub-id::doi'] || '';
-  const pages = pub.pages ? String(pub.pages) : `${index + 1}`;
+  const pages = pub.pages ? String(pub.pages).trim() : `${index + 1}`;
   const publishedDate = pub.datePublished ? new Date(pub.datePublished) : new Date();
   const receivedDate = submission.dateSubmitted ? new Date(submission.dateSubmitted) : null;
+  const acceptedDate = pub.dateAccepted ? new Date(pub.dateAccepted) : null;
   const articleNumber = Number(pub.seq) > 0 ? Number(pub.seq) : index + 1;
   const slug = slugify(pub.urlPath || title) || `ojs-article-${submissionId}`;
+
+  const sectionId = pub.sectionId || submission.sectionId;
+  const rawSectionTitle =
+    (sectionId && sectionMap[String(sectionId)]) ||
+    pickLocale(pub.sectionTitle || pub.sectionName || submission.sectionTitle, cfg.locale);
+  const articleType = normalizeArticleType(rawSectionTitle);
+  const licenseUrl = pub.licenseUrl || 'https://creativecommons.org/licenses/by/4.0/';
 
   const base = cfg.journalPath ? `${cfg.publicOjsUrl}/index.php/${cfg.journalPath}` : cfg.publicOjsUrl;
   const ojsUrl = pub.urlPublished || submission.urlPublished || (cfg.publicOjsUrl ? `${base}/article/view/${submissionId}` : '');
@@ -308,11 +328,15 @@ function mapOjsArticle(submission, issueDoc, index, cfg = getOjsConfig()) {
     abstractExcerpt,
     keywords,
     doi,
+    articleType,
+    openAccess: true,
+    license: 'CC BY 4.0',
+    licenseUrl,
     issue: issueDoc._id,
     articleNumber,
     pages,
     receivedDate,
-    acceptedDate: null,
+    acceptedDate: acceptedDate && !Number.isNaN(acceptedDate.getTime()) ? acceptedDate : null,
     publishedDate: Number.isNaN(publishedDate.getTime()) ? new Date() : publishedDate,
     ojsPdfUrl: galley?.publicUrl || '',
     internalPdfUrl: galley?.internalUrl || '',
@@ -371,6 +395,18 @@ async function syncFromOjs({ forceRefreshFiles = false } = {}) {
     if (err.status !== 404) throw err;
   }
 
+  const sectionMap = {};
+  try {
+    const sectionsRes = await ojsRequest('/sections?count=50', {}, cfg);
+    const sectionItems = Array.isArray(sectionsRes?.items) ? sectionsRes.items : [];
+    for (const sec of sectionItems) {
+      const title = pickLocale(sec.title || sec.abbrev, cfg.locale);
+      if (sec.id && title) sectionMap[String(sec.id)] = title;
+    }
+  } catch {
+    // Sections lookup is best-effort; falls back to Original Research Article
+  }
+
   const issueMap = new Map();
   let issuesSynced = 0;
   let articlesSynced = 0;
@@ -403,7 +439,7 @@ async function syncFromOjs({ forceRefreshFiles = false } = {}) {
       for (let idx = 0; idx < rawArticles.length; idx += 1) {
         const rawArticle = rawArticles[idx];
         try {
-          const mapped = mapOjsArticle(rawArticle, issueDoc, idx, cfg);
+          const mapped = mapOjsArticle(rawArticle, issueDoc, idx, cfg, sectionMap);
           const existing = await Article.findOne({ ojsSubmissionId: mapped.ojsSubmissionId });
           const slug = existing ? existing.slug : await ensureUniqueArticleSlug(mapped.slug, mapped.ojsSubmissionId);
 
@@ -421,6 +457,10 @@ async function syncFromOjs({ forceRefreshFiles = false } = {}) {
             abstractExcerpt: mapped.abstractExcerpt,
             keywords: mapped.keywords,
             doi: mapped.doi,
+            articleType: mapped.articleType,
+            openAccess: mapped.openAccess,
+            license: mapped.license,
+            licenseUrl: mapped.licenseUrl,
             issue: mapped.issue,
             articleNumber: mapped.articleNumber,
             pages: mapped.pages,
@@ -567,6 +607,7 @@ module.exports = {
   pickLocale,
   stripHtml,
   slugify,
+  normalizeArticleType,
   checkOjsHealth,
   mapOjsIssue,
   mapOjsArticle,

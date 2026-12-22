@@ -7,6 +7,7 @@ const {
   stripHtml,
   mapOjsIssue,
   mapOjsArticle,
+  normalizeArticleType,
 } = require('../utils/ojs');
 
 test('pickLocale handles localized maps and plain strings', () => {
@@ -87,6 +88,7 @@ test('mapOjsArticle maps OJS publication and PDF galley cleanly', () => {
               country: 'GB',
             },
           ],
+          sectionId: 3,
           doiObject: { doi: '10.1234/lattice.42' },
           pages: '12-28',
           seq: 2,
@@ -103,7 +105,8 @@ test('mapOjsArticle maps OJS publication and PDF galley cleanly', () => {
     },
     { _id: 'issue_id_1' },
     0,
-    { locale: 'en', ojsUrl: 'http://localhost:8080', publicOjsUrl: 'http://localhost:8080', journalPath: 'lattice' }
+    { locale: 'en', ojsUrl: 'http://localhost:8080', publicOjsUrl: 'http://localhost:8080', journalPath: 'lattice' },
+    { '3': 'Review Articles' }
   );
 
   assert.equal(mapped.ojsSubmissionId, 42);
@@ -111,6 +114,17 @@ test('mapOjsArticle maps OJS publication and PDF galley cleanly', () => {
   assert.equal(mapped.abstract, 'We study networks across fields.');
   assert.equal(mapped.authors[0].name, 'Ada Lovelace');
   assert.equal(mapped.doi, '10.1234/lattice.42');
+  assert.equal(mapped.articleType, 'Review Article');
+  assert.equal(mapped.openAccess, true);
+  assert.equal(mapped.license, 'CC BY 4.0');
+  assert.equal(mapped.pages, '12-28');
   assert.equal(mapped.articleNumber, 2);
   assert.equal(mapped.ojsPdfUrl, 'http://localhost:8080/index.php/lattice/article/download/42/9');
+});
+
+test('normalizeArticleType maps standard journal article categories', () => {
+  assert.equal(normalizeArticleType('research-article'), 'Original Research Article');
+  assert.equal(normalizeArticleType('Articles'), 'Original Research Article');
+  assert.equal(normalizeArticleType('Review Articles'), 'Review Article');
+  assert.equal(normalizeArticleType('Perspective'), 'Perspective Article');
 });
