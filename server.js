@@ -21,6 +21,10 @@ dns.setServers(['8.8.8.8', '1.1.1.1']);
 
 const app = express();
 
+// Render terminates TLS behind a reverse proxy and sets X-Forwarded-For;
+// trust 1 proxy hop so express-rate-limit identifies client IPs accurately.
+app.set('trust proxy', 1);
+
 app.use(helmet());
 
 const limiter = rateLimit({
