@@ -1,29 +1,49 @@
-// Canonical keyword taxonomy for author/reviewer profiles — spans the three
-// domains Lattice publishes across (see SITE_DESCRIPTION on the frontend:
-// "sciences, humanities, and social sciences"). Registration and profile
-// edits both validate against this list server-side, so it's the one place
-// to add/remove terms.
+// Canonical keyword taxonomy for author/reviewer profiles and manuscript
+// matching — aligned with Crossfield Journal's 8 multidisciplinary scope areas.
 const KEYWORDS = [
-  // Sciences
-  'Climate Science', 'Genomics', 'Neuroscience', 'Microbiology', 'Ecology',
-  'Astrophysics', 'Materials Science', 'Quantum Computing', 'Computational Biology',
-  'Immunology', 'Epidemiology', 'Chemistry', 'Environmental Science', 'Data Science',
-  'Machine Learning', 'Artificial Intelligence', 'Mathematics', 'Statistics',
-  'Physics', 'Renewable Energy',
-  // Social Sciences
-  'Sociology', 'Political Science', 'Economics', 'Public Policy', 'Anthropology',
-  'Psychology', 'Behavioral Science', 'Education Research', 'Urban Studies',
-  'Demography', 'International Relations', 'Criminology', 'Social Networks',
-  'Development Studies', 'Gender Studies', 'Public Health', 'Communication Studies',
-  'Labor Studies', 'Migration Studies', 'Cognitive Science',
-  // Humanities
-  'Philosophy', 'History', 'Linguistics', 'Literary Studies', 'Cultural Studies',
-  'Ethics', 'Religious Studies', 'Art History', 'Musicology', 'Archaeology',
-  'Media Studies', 'Rhetoric', 'Comparative Literature', 'Digital Humanities',
-  'Postcolonial Studies',
+  // 1. Engineering & Technology
+  'Civil Engineering', 'Structural Engineering', 'Mechanical Engineering',
+  'Electrical Engineering', 'Electronics Engineering', 'Robotics & Automation',
+  'Aerospace Engineering', 'Chemical Engineering', 'Materials Science',
+  'Industrial Engineering', 'Transportation Engineering',
+  // 2. Computer Science & AI
+  'Artificial Intelligence', 'Machine Learning', 'Deep Learning',
+  'Data Science', 'Computer Vision', 'Natural Language Processing',
+  'Internet of Things', 'Cybersecurity', 'Cloud Computing',
+  'Blockchain', 'Software Engineering', 'Quantum Computing',
+  'Human-Computer Interaction',
+  // 3. Physical & Mathematical Sciences
+  'Physics', 'Chemistry', 'Mathematics', 'Statistics',
+  'Mathematical Modelling', 'Nanotechnology', 'Astrophysics',
+  // 4. Life & Health Sciences
+  'Biotechnology', 'Biomedical Engineering', 'Bioinformatics',
+  'Computational Biology', 'Genomics', 'Neuroscience', 'Microbiology',
+  'Immunology', 'Epidemiology', 'Pharmaceutical Sciences',
+  'Medical Imaging', 'Public Health',
+  // 5. Environmental & Agricultural Sciences
+  'Climate Science', 'Environmental Science', 'Ecology', 'Renewable Energy',
+  'Sustainable Development', 'Agricultural Sciences', 'Food Science',
+  'Water Resource Management', 'Circular Economy',
+  // 6. Business, Management & Economics
+  'Business Administration', 'Financial Management', 'Marketing',
+  'Entrepreneurship', 'Economics', 'Supply Chain Management',
+  'FinTech', 'Corporate Governance',
+  // 7. Social Sciences & Humanities
+  'Sociology', 'Political Science', 'Public Policy', 'Anthropology',
+  'Psychology', 'Behavioral Science', 'Urban Studies', 'Demography',
+  'International Relations', 'Criminology', 'Social Networks',
+  'Development Studies', 'Gender Studies', 'Communication Studies',
+  'Migration Studies', 'Cognitive Science', 'Philosophy', 'History',
+  'Linguistics', 'Literary Studies', 'Cultural Studies', 'Ethics',
+  'Religious Studies', 'Art History', 'Musicology', 'Archaeology',
+  'Media Studies', 'Rhetoric', 'Comparative Literature',
+  'Digital Humanities', 'Postcolonial Studies',
+  // 8. Education & Learning Technologies
+  'Education Research', 'Higher Education', 'Educational Technology',
+  'Curriculum Development', 'AI in Education',
   // Cross-cutting / methods
-  'Interdisciplinary Methods', 'Science and Technology Studies', 'Research Ethics',
-  'Qualitative Methods', 'Quantitative Methods'
+  'Interdisciplinary Methods', 'Science and Technology Studies',
+  'Research Ethics', 'Qualitative Methods', 'Quantitative Methods'
 ];
 
 module.exports = KEYWORDS;

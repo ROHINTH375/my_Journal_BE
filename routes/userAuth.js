@@ -10,7 +10,7 @@ const userAuth = require('../middleware/userAuth');
 const { requireRole } = userAuth;
 const KEYWORDS = require('../config/keywords');
 const { sendPasswordResetEmail } = require('../utils/email');
-const { notify } = require('../utils/notify');
+const { notifyEditors } = require('../utils/notify');
 
 const ROLES = ['author', 'reviewer'];
 const MAX_KEYWORDS = 8;
@@ -296,6 +296,47 @@ router.get('/me/assignments', userAuth, requireRole('reviewer'), async (req, res
   }
 });
 
+// @route   PATCH api/users/me/assignments/:id/respond
+// @desc    Accept or decline a peer-review invitation
+// @access  Reviewer only
+router.patch('/me/assignments/:id/respond', userAuth, requireRole('reviewer'), async (req, res) => {
+  try {
+    const assignment = await ReviewAssignment.findOne({ _id: req.params.id, reviewer: req.user.id })
+      .populate('submission');
+    if (!assignment) return res.status(404).json({ msg: 'Assignment not found' });
+
+    if (assignment.status === 'completed') {
+      return res.status(400).json({ msg: 'This review has already been submitted' });
+    }
+
+    const { action, reason } = req.body;
+    if (!['accept', 'decline'].includes(action)) {
+      return res.status(400).json({ msg: "action must be 'accept' or 'decline'" });
+    }
+
+    assignment.status = action === 'accept' ? 'accepted' : 'declined';
+    assignment.declineReason = action === 'decline' ? String(reason || '').trim() : '';
+    assignment.respondedDate = new Date();
+    await assignment.save();
+
+    if (assignment.submission) {
+      await notifyEditors({
+        io: req.app.get('io'),
+        editorId: assignment.submission.assignedEditor,
+        type: action === 'accept' ? 'reviewer_accepted' : 'reviewer_declined',
+        title: action === 'accept' ? 'Reviewer accepted invitation' : 'Reviewer declined invitation',
+        body: `${assignment.submission.title}${assignment.declineReason ? ` (${assignment.declineReason})` : ''}`,
+        link: `/admin/submission?id=${assignment.submission._id}`
+      });
+    }
+
+    res.json(assignment);
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server error');
+  }
+});
+
 // @route   PATCH api/users/me/assignments/:id
 // @desc    Submit a recommendation + comments, marks the assignment complete
 // @access  Reviewer only
@@ -304,6 +345,13 @@ router.patch('/me/assignments/:id', userAuth, requireRole('reviewer'), async (re
     const assignment = await ReviewAssignment.findOne({ _id: req.params.id, reviewer: req.user.id })
       .populate('submission');
     if (!assignment) return res.status(404).json({ msg: 'Assignment not found' });
+
+    if (assignment.status === 'declined') {
+      return res.status(400).json({ msg: 'Cannot submit a review after declining the invitation' });
+    }
+    if (assignment.status === 'completed') {
+      return res.status(400).json({ msg: 'This review has already been submitted' });
+    }
 
     const { recommendation, comments } = req.body;
     const validRecs = ReviewAssignment.RECOMMENDATIONS;
@@ -317,14 +365,13 @@ router.patch('/me/assignments/:id', userAuth, requireRole('reviewer'), async (re
     assignment.respondedDate = new Date();
     await assignment.save();
 
-    if (assignment.submission?.assignedEditor) {
-      await notify({
+    if (assignment.submission) {
+      await notifyEditors({
         io: req.app.get('io'),
-        recipientType: 'Editor',
-        recipient: assignment.submission.assignedEditor,
+        editorId: assignment.submission.assignedEditor,
         type: 'review_completed',
         title: 'A reviewer submitted their recommendation',
-        body: `${assignment.submission.title}: ${recommendation.replace('_', ' ')}`,
+        body: `${assignment.submission.title}: ${recommendation.replace(/_/g, ' ')}`,
         link: `/admin/submission?id=${assignment.submission._id}`
       });
     }

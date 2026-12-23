@@ -5,7 +5,10 @@ const upload = require('../utils/upload');
 const { uploadBuffer } = require('../utils/gridfs');
 const userAuth = require('../middleware/userAuth');
 const { requireRole } = userAuth;
-const { pushSubmissionToOjs } = require('../utils/ojs');
+const { pushSubmissionToOjs, normalizeArticleType } = require('../utils/ojs');
+const { notifyEditors } = require('../utils/notify');
+const { trySendEmail, sendSubmissionReceivedEmail } = require('../utils/email');
+const KEYWORDS = require('../config/keywords');
 
 function generateReferenceId() {
   const year = new Date().getFullYear();
@@ -19,10 +22,10 @@ function generateReferenceId() {
 router.post('/', userAuth, requireRole('author'), upload.single('manuscript'), async (req, res) => {
   try {
     if (!req.file) {
-      return res.status(400).json({ msg: 'Manuscript PDF is required' });
+      return res.status(400).json({ msg: 'Manuscript file is required' });
     }
 
-    const { title, abstract, keywords, authors, correspondingAuthor, coverLetter } = req.body;
+    const { title, abstract, keywords, authors, correspondingAuthor, coverLetter, articleType } = req.body;
 
     if (!title || !abstract || !authors || !correspondingAuthor) {
       return res.status(400).json({ msg: 'title, abstract, authors, and correspondingAuthor are required' });
@@ -41,6 +44,11 @@ router.post('/', userAuth, requireRole('author'), upload.single('manuscript'), a
       return res.status(400).json({ msg: 'At least one author is required' });
     }
 
+    const cleanKeywords = Array.isArray(parsedKeywords)
+      ? parsedKeywords.map((k) => String(k).trim()).filter((k) => KEYWORDS.includes(k)).slice(0, 8)
+      : [];
+    const normalizedType = normalizeArticleType(articleType);
+
     const manuscriptFileId = await uploadBuffer(req.file.buffer, req.file.originalname, req.file.mimetype);
 
     let referenceId = generateReferenceId();
@@ -51,7 +59,10 @@ router.post('/', userAuth, requireRole('author'), upload.single('manuscript'), a
     const submission = new Submission({
       title,
       abstract,
-      keywords: parsedKeywords,
+      keywords: cleanKeywords,
+      articleType: ['Original Research Article', 'Review Article', 'Perspective Article'].includes(normalizedType)
+        ? normalizedType
+        : 'Original Research Article',
       authors: parsedAuthors,
       correspondingAuthor: parsedCorresponding,
       coverLetter: coverLetter || '',
@@ -62,12 +73,31 @@ router.post('/', userAuth, requireRole('author'), upload.single('manuscript'), a
 
     await submission.save();
 
+    await notifyEditors({
+      io: req.app.get('io'),
+      type: 'submission_received',
+      title: 'New manuscript submitted',
+      body: `${submission.referenceId}: ${submission.title}`,
+      link: `/admin/submission?id=${submission._id}`
+    });
+
+    const feBase = (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'https://crossfieldjournal.org').replace(/\/+$/, '');
+    await trySendEmail(() =>
+      sendSubmissionReceivedEmail(
+        parsedCorresponding.email,
+        submission.referenceId,
+        submission.title,
+        `${feBase}/dashboard`
+      )
+    );
+
     let ojsWarning = null;
     try {
       const ojsResult = await pushSubmissionToOjs({
         title,
         abstract,
-        keywords: parsedKeywords,
+        keywords: cleanKeywords,
+        articleType: submission.articleType,
         authors: parsedAuthors,
         fileBuffer: req.file.buffer,
         fileName: req.file.originalname,
@@ -87,10 +117,65 @@ router.post('/', userAuth, requireRole('author'), upload.single('manuscript'), a
 
     res.status(201).json({
       referenceId: submission.referenceId,
+      articleType: submission.articleType,
+      keywords: submission.keywords,
       ojsSubmissionId: submission.ojsSubmissionId || null,
       ojsUrl: submission.ojsUrl || null,
       ...(ojsWarning ? { ojsWarning } : {})
     });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server error');
+  }
+});
+
+// @route   POST api/submissions/:id/revise
+// @desc    Upload a revised manuscript when status is revision_requested
+// @access  Author only (must own the submission)
+router.post('/:id/revise', userAuth, requireRole('author'), upload.single('manuscript'), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ msg: 'Revised manuscript file is required' });
+    }
+
+    const submission = await Submission.findOne({ _id: req.params.id, author: req.user.id });
+    if (!submission) {
+      return res.status(404).json({ msg: 'Submission not found' });
+    }
+    if (submission.status !== 'revision_requested') {
+      return res.status(400).json({ msg: 'Revisions can only be uploaded when revision_requested' });
+    }
+
+    const newFileId = await uploadBuffer(req.file.buffer, req.file.originalname, req.file.mimetype);
+    const responseNote = String(req.body?.note || '').trim();
+
+    submission.revisionHistory.push({
+      fileId: submission.manuscriptFileId,
+      uploadedAt: new Date(),
+      note: responseNote || `Previous version replaced on revision ${(submission.revisionCount || 0) + 1}`
+    });
+    submission.manuscriptFileId = newFileId;
+    submission.revisionCount = (submission.revisionCount || 0) + 1;
+    submission.status = 'under_review';
+    submission.notes.push({
+      by: 'Author',
+      text: responseNote
+        ? `Revision #${submission.revisionCount} uploaded: ${responseNote}`
+        : `Revision #${submission.revisionCount} uploaded by author.`
+    });
+
+    await submission.save();
+
+    await notifyEditors({
+      io: req.app.get('io'),
+      editorId: submission.assignedEditor,
+      type: 'revision_submitted',
+      title: 'Revised manuscript uploaded',
+      body: `${submission.referenceId}: Revision #${submission.revisionCount}`,
+      link: `/admin/submission?id=${submission._id}`
+    });
+
+    res.json(submission);
   } catch (err) {
     console.error(err.message);
     res.status(500).send('Server error');

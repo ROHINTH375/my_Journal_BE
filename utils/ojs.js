@@ -497,10 +497,18 @@ async function syncFromOjs({ forceRefreshFiles = false } = {}) {
   };
 }
 
-async function resolveDefaultSectionId(cfg) {
-  if (cfg.sectionId) return cfg.sectionId;
-  const sectionsRes = await ojsRequest('/sections?count=20', {}, cfg);
+async function resolveDefaultSectionId(cfg, articleType) {
+  const sectionsRes = await ojsRequest('/sections?count=50', {}, cfg);
   const items = Array.isArray(sectionsRes?.items) ? sectionsRes.items : [];
+  if (articleType) {
+    const normalizedTarget = normalizeArticleType(articleType).toLowerCase();
+    const matched = items.find((s) => {
+      const title = pickLocale(s.title || s.abbrev, cfg.locale).toLowerCase();
+      return normalizeArticleType(title).toLowerCase() === normalizedTarget;
+    });
+    if (matched) return Number(matched.id);
+  }
+  if (cfg.sectionId) return cfg.sectionId;
   const active = items.find((s) => !s.isInactive && !s.editorRestricted) || items[0];
   return active ? Number(active.id) : null;
 }
@@ -508,13 +516,13 @@ async function resolveDefaultSectionId(cfg) {
 /**
  * Forward a newly submitted manuscript from Lattice into OJS so editors can manage it in OJS.
  */
-async function pushSubmissionToOjs({ title, abstract, keywords, authors, fileBuffer, fileName, mimeType }) {
+async function pushSubmissionToOjs({ title, abstract, keywords, articleType, authors, fileBuffer, fileName, mimeType }) {
   const cfg = getOjsConfig();
   if (!cfg.apiConfigured || !cfg.syncSubmissions) {
     return null;
   }
 
-  const sectionId = await resolveDefaultSectionId(cfg);
+  const sectionId = await resolveDefaultSectionId(cfg, articleType);
   const createPayload = { locale: cfg.locale };
   if (sectionId) createPayload.sectionId = sectionId;
 

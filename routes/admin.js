@@ -7,8 +7,44 @@ const Issue = require('../models/Issue');
 const User = require('../models/User');
 const ReviewAssignment = require('../models/ReviewAssignment');
 const { notify } = require('../utils/notify');
-const { sendReviewerAssignedEmail } = require('../utils/email');
+const {
+  sendReviewerAssignedEmail,
+  sendEditorialDecisionEmail,
+  trySendEmail,
+} = require('../utils/email');
 const { syncFromOjs, normalizeArticleType } = require('../utils/ojs');
+
+async function triggerSiteRebuild() {
+  const cfHook = process.env.CLOUDFLARE_DEPLOY_HOOK_URL;
+  if (cfHook) {
+    const cfRes = await fetch(cfHook, { method: 'POST' });
+    if (!cfRes.ok) {
+      const text = await cfRes.text();
+      throw new Error(`Cloudflare deploy hook failed (${cfRes.status}): ${text}`);
+    }
+    return { provider: 'cloudflare', triggered: true };
+  }
+
+  const token = process.env.GITHUB_DISPATCH_TOKEN;
+  const repo = process.env.GITHUB_DISPATCH_REPO || 'ROHINTH375/my_Journal_FE';
+  const workflow = process.env.GITHUB_DISPATCH_WORKFLOW || 'deploy.yml';
+  if (!token) return { provider: null, triggered: false };
+
+  const ghRes = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/${workflow}/dispatches`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ ref: 'main' })
+  });
+  if (!ghRes.ok) {
+    const text = await ghRes.text();
+    throw new Error(`GitHub dispatch failed (${ghRes.status}): ${text}`);
+  }
+  return { provider: 'github', triggered: true };
+}
 
 router.use(auth);
 
@@ -56,7 +92,7 @@ router.patch('/submissions/:id', async (req, res) => {
     const submission = await Submission.findById(req.params.id);
     if (!submission) return res.status(404).json({ msg: 'Submission not found' });
 
-    const { status, note, assignedEditor } = req.body;
+    const { status, note, assignedEditor, articleType } = req.body;
 
     const statusChanged = status && status !== submission.status;
 
@@ -73,12 +109,18 @@ router.patch('/submissions/:id', async (req, res) => {
       }
     }
 
+    if (articleType) {
+      submission.articleType = normalizeArticleType(articleType);
+    }
+
     if (note) {
       submission.notes.push({ by: req.editor.id, text: note });
     }
 
     if (assignedEditor !== undefined) {
       submission.assignedEditor = assignedEditor || null;
+    } else if (!submission.assignedEditor) {
+      submission.assignedEditor = req.editor.id;
     }
 
     await submission.save();
@@ -90,9 +132,23 @@ router.patch('/submissions/:id', async (req, res) => {
         recipient: submission.author,
         type: 'submission_status_changed',
         title: 'Your submission status changed',
-        body: `"${submission.title}" is now ${status.replace('_', ' ')}`,
+        body: `"${submission.title}" is now ${status.replace(/_/g, ' ')}`,
         link: '/dashboard'
       });
+    }
+
+    if (statusChanged && submission.correspondingAuthor?.email) {
+      const feBase = (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'https://crossfieldjournal.org').replace(/\/+$/, '');
+      await trySendEmail(() =>
+        sendEditorialDecisionEmail(
+          submission.correspondingAuthor.email,
+          submission.referenceId,
+          submission.title,
+          status,
+          note || '',
+          `${feBase}/dashboard`
+        )
+      );
     }
 
     res.json(submission);
@@ -154,7 +210,20 @@ router.post('/submissions/:id/publish', async (req, res) => {
     submission.articleId = article._id;
     await submission.save();
 
-    res.status(201).json(article);
+    if (submission.author) {
+      await notify({
+        io: req.app.get('io'),
+        recipientType: 'User',
+        recipient: submission.author,
+        type: 'submission_published',
+        title: 'Your article has been published',
+        body: `${submission.title} is now published`,
+        link: `/article/${article.slug}/`
+      });
+    }
+
+    const rebuild = await triggerSiteRebuild().catch((e) => ({ triggered: false, error: e.message }));
+    res.status(201).json({ ...article.toObject(), rebuildTriggered: Boolean(rebuild.triggered) });
   } catch (err) {
     console.error(err.message);
     if (err.code === 11000) {
@@ -165,11 +234,62 @@ router.post('/submissions/:id/publish', async (req, res) => {
 });
 
 // @route   GET api/admin/reviewers
-// @desc    List reviewer accounts, for the assignment picker
+// @desc    List reviewer accounts with keyword matching & workload counts
 router.get('/reviewers', async (req, res) => {
   try {
-    const reviewers = await User.find({ role: 'reviewer' }).select('name email affiliation keywords');
-    res.json(reviewers);
+    const reviewers = await User.find({ role: 'reviewer' }).select('name email affiliation country keywords');
+    const counts = await ReviewAssignment.aggregate([
+      {
+        $group: {
+          _id: '$reviewer',
+          activeAssignments: {
+            $sum: { $cond: [{ $in: ['$status', ['invited', 'accepted']] }, 1, 0] }
+          },
+          completedReviews: {
+            $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] }
+          }
+        }
+      }
+    ]);
+    const countMap = new Map(counts.map((c) => [String(c._id), c]));
+
+    let paperKeywords = [];
+    if (req.query.submissionId) {
+      const sub = await Submission.findById(req.query.submissionId).select('keywords');
+      if (sub && Array.isArray(sub.keywords)) {
+        paperKeywords = sub.keywords;
+      }
+    }
+    const paperKwLower = new Set(paperKeywords.map((k) => k.toLowerCase()));
+
+    const enriched = reviewers.map((r) => {
+      const obj = r.toObject();
+      const stats = countMap.get(String(r._id)) || { activeAssignments: 0, completedReviews: 0 };
+      const matchedKeywords = (obj.keywords || []).filter((k) => paperKwLower.has(k.toLowerCase()));
+      return {
+        ...obj,
+        activeAssignments: stats.activeAssignments,
+        completedReviews: stats.completedReviews,
+        matchedKeywords,
+        matchCount: matchedKeywords.length,
+      };
+    });
+
+    enriched.sort((a, b) => b.matchCount - a.matchCount || a.activeAssignments - b.activeAssignments);
+
+    if (req.query.submissionId) {
+      const availableMatchedReviewers = enriched.filter((r) => r.matchCount > 0).length;
+      return res.json({
+        reviewers: enriched,
+        summary: {
+          totalReviewers: enriched.length,
+          availableMatchedReviewers,
+          paperKeywords,
+        },
+      });
+    }
+
+    res.json(enriched);
   } catch (err) {
     console.error(err.message);
     res.status(500).send('Server error');
@@ -181,7 +301,7 @@ router.get('/reviewers', async (req, res) => {
 router.get('/submissions/:id/reviewers', async (req, res) => {
   try {
     const assignments = await ReviewAssignment.find({ submission: req.params.id })
-      .populate('reviewer', 'name email affiliation')
+      .populate('reviewer', 'name email affiliation keywords')
       .sort({ assignedDate: -1 });
     res.json(assignments);
   } catch (err) {
@@ -207,6 +327,14 @@ router.post('/submissions/:id/reviewers', async (req, res) => {
       submission: submission._id,
       reviewer: reviewer._id
     });
+
+    if (!submission.assignedEditor) {
+      submission.assignedEditor = req.editor.id;
+    }
+    if (submission.status === 'submitted') {
+      submission.status = 'under_review';
+    }
+    await submission.save();
 
     await notify({
       io: req.app.get('io'),
@@ -263,37 +391,19 @@ router.post('/issues', async (req, res) => {
 });
 
 // @route   POST api/admin/rebuild-site
-// @desc    Trigger a GitHub Actions redeploy of the static frontend
+// @desc    Trigger a Cloudflare Workers deploy hook (or GitHub Actions fallback)
 router.post('/rebuild-site', async (req, res) => {
-  const token = process.env.GITHUB_DISPATCH_TOKEN;
-  const repo = process.env.GITHUB_DISPATCH_REPO || 'ROHINTH375/my_Journal_FE';
-  const workflow = process.env.GITHUB_DISPATCH_WORKFLOW || 'deploy.yml';
-
-  if (!token) {
-    return res.status(501).json({ msg: 'GITHUB_DISPATCH_TOKEN is not configured on this server' });
-  }
-
   try {
-    const ghRes = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/${workflow}/dispatches`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/vnd.github+json',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({ ref: 'main' })
-    });
-
-    if (!ghRes.ok) {
-      const text = await ghRes.text();
-      console.error('GitHub dispatch failed:', ghRes.status, text);
-      return res.status(502).json({ msg: 'Failed to trigger rebuild' });
+    const result = await triggerSiteRebuild();
+    if (!result.triggered) {
+      return res.status(501).json({
+        msg: 'Set CLOUDFLARE_DEPLOY_HOOK_URL (or GITHUB_DISPATCH_TOKEN) on the backend to enable automatic rebuilds.'
+      });
     }
-
-    res.json({ msg: 'Rebuild triggered' });
+    res.json({ msg: `Rebuild triggered (${result.provider})`, provider: result.provider });
   } catch (err) {
-    console.error(err.message);
-    res.status(500).json({ msg: 'Failed to trigger rebuild' });
+    console.error('Site rebuild trigger failed:', err.message);
+    res.status(502).json({ msg: err.message || 'Failed to trigger rebuild' });
   }
 });
 
@@ -303,7 +413,10 @@ router.post('/ojs/sync', async (req, res) => {
   try {
     const forceRefreshFiles = Boolean(req.body?.forceRefreshFiles);
     const result = await syncFromOjs({ forceRefreshFiles });
-    res.json(result);
+    const rebuild = result.articlesSynced > 0
+      ? await triggerSiteRebuild().catch((e) => ({ triggered: false, error: e.message }))
+      : { triggered: false };
+    res.json({ ...result, rebuildTriggered: Boolean(rebuild.triggered) });
   } catch (err) {
     console.error('OJS sync failed:', err.message);
     res.status(err.status || 500).json({ msg: err.message });

@@ -42,10 +42,54 @@ function sendReviewerAssignedEmail(to, submissionTitle, dashboardUrl) {
     to,
     subject: 'You have been assigned a manuscript to review',
     html: `
-      <p>You've been assigned to review <strong>${submissionTitle}</strong> for Crossfield.</p>
-      <p><a href="${dashboardUrl}">View it on your dashboard</a>.</p>
+      <p>You've been assigned to review <strong>${submissionTitle}</strong> for Crossfield Journal.</p>
+      <p><a href="${dashboardUrl}">Accept or decline this invitation on your dashboard</a>.</p>
     `
   });
 }
 
-module.exports = { sendEmail, sendPasswordResetEmail, sendReviewerAssignedEmail };
+function sendSubmissionReceivedEmail(to, referenceId, title, dashboardUrl) {
+  return sendEmail({
+    to,
+    subject: `Submission Received (${referenceId}) — Crossfield Journal`,
+    html: `
+      <p>Thank you for submitting your manuscript <strong>${title}</strong> to Crossfield Journal.</p>
+      <p>Reference ID: <strong>${referenceId}</strong></p>
+      <p><a href="${dashboardUrl}">Track your submission status on your dashboard</a>.</p>
+    `
+  });
+}
+
+function sendEditorialDecisionEmail(to, referenceId, title, status, note, dashboardUrl) {
+  const label = status.replace(/_/g, ' ');
+  return sendEmail({
+    to,
+    subject: `Editorial Update (${referenceId}): ${label}`,
+    html: `
+      <p>There is an editorial update on your manuscript <strong>${title}</strong> (${referenceId}).</p>
+      <p>Current status: <strong style="text-transform:capitalize">${label}</strong></p>
+      ${note ? `<p>Editorial note: ${note}</p>` : ''}
+      <p><a href="${dashboardUrl}">View details on your dashboard</a>.</p>
+    `
+  });
+}
+
+async function trySendEmail(fn) {
+  if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) return false;
+  try {
+    await fn();
+    return true;
+  } catch (err) {
+    console.error('Best-effort email error:', err.message);
+    return false;
+  }
+}
+
+module.exports = {
+  sendEmail,
+  trySendEmail,
+  sendPasswordResetEmail,
+  sendReviewerAssignedEmail,
+  sendSubmissionReceivedEmail,
+  sendEditorialDecisionEmail,
+};

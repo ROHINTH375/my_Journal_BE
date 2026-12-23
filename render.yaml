@@ -32,5 +32,7 @@ services:
         value: editor@crossfieldjournal.org
       - key: GITHUB_DISPATCH_TOKEN
         sync: false
+      - key: CLOUDFLARE_DEPLOY_HOOK_URL
+        sync: false
       - key: NODE_ENV
         value: production

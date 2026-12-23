@@ -15,6 +15,13 @@ const SubmissionSchema = new mongoose.Schema({
   },
   coverLetter: { type: String, default: '' },
   manuscriptFileId: { type: mongoose.Schema.Types.ObjectId, required: true },
+  revisionHistory: [{
+    fileId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    filename: { type: String, default: '' },
+    uploadedAt: { type: Date, default: Date.now },
+    note: { type: String, default: '' }
+  }],
+  revisionCount: { type: Number, default: 0 },
   articleType: {
     type: String,
     enum: ['Original Research Article', 'Review Article', 'Perspective Article', 'research-article'],

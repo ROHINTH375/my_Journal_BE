@@ -9,6 +9,7 @@ const ReviewAssignmentSchema = new mongoose.Schema({
   status: { type: String, enum: STATUSES, default: 'invited' },
   recommendation: { type: String, enum: RECOMMENDATIONS, default: null },
   comments: { type: String, default: '' },
+  declineReason: { type: String, default: '' },
   assignedDate: { type: Date, default: Date.now },
   respondedDate: { type: Date, default: null }
 }, { timestamps: true });

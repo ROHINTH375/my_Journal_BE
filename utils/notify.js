@@ -1,4 +1,5 @@
 const Notification = require('../models/Notification');
+const Editor = require('../models/Editor');
 
 // Persists a Notification and, if a socket.io server is available (passed
 // as req.app.get('io')), pushes it live to that recipient's room. Persisting
@@ -13,4 +14,14 @@ async function notify({ io, recipientType, recipient, type, title, body = '', li
   return doc;
 }
 
-module.exports = { notify };
+async function notifyEditors({ io, editorId, type, title, body = '', link = '' }) {
+  if (editorId) {
+    return [await notify({ io, recipientType: 'Editor', recipient: editorId, type, title, body, link })];
+  }
+  const editors = await Editor.find().select('_id');
+  return Promise.all(
+    editors.map((ed) => notify({ io, recipientType: 'Editor', recipient: ed._id, type, title, body, link }))
+  );
+}
+
+module.exports = { notify, notifyEditors };
