@@ -13,6 +13,7 @@ const {
   trySendEmail,
 } = require('../utils/email');
 const { syncFromOjs, normalizeArticleType } = require('../utils/ojs');
+const { buildCrossrefDepositXml } = require('../utils/crossref');
 
 async function triggerSiteRebuild() {
   const cfHook = process.env.CLOUDFLARE_DEPLOY_HOOK_URL;
@@ -420,6 +421,56 @@ router.post('/ojs/sync', async (req, res) => {
   } catch (err) {
     console.error('OJS sync failed:', err.message);
     res.status(err.status || 500).json({ msg: err.message });
+  }
+});
+
+// @route   POST api/admin/crossref/export
+// @desc    Generate Crossref 5.3.1 XML for an issue pointing DOIs to frontend article URLs
+router.post('/crossref/export', async (req, res) => {
+  try {
+    const { issueSlug, doiPrefix, eIssn, depositorName, depositorEmail, assignMissing } = req.body || {};
+    if (!issueSlug) {
+      return res.status(400).json({ msg: 'issueSlug is required' });
+    }
+
+    const issue = await Issue.findOne({ slug: String(issueSlug) });
+    if (!issue) {
+      return res.status(404).json({ msg: 'Issue not found' });
+    }
+
+    const articles = await Article.find({ issue: issue._id }).sort({ articleNumber: 1, publishedDate: 1 });
+    const feBase = (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'https://crossfieldjournal.org').replace(/\/+$/, '');
+
+    const { xml, batchId, assignedDois } = buildCrossrefDepositXml({
+      issue,
+      articles,
+      doiPrefix,
+      eIssn,
+      frontendUrl: feBase,
+      depositorName: depositorName || 'CrossField Publishers',
+      depositorEmail: depositorEmail || 'editor@crossfieldjournal.org',
+    });
+
+    if (assignMissing) {
+      let updatedCount = 0;
+      for (let i = 0; i < articles.length; i++) {
+        if (!articles[i].doi && assignedDois[i]?.doi) {
+          articles[i].doi = assignedDois[i].doi;
+          await articles[i].save();
+          updatedCount++;
+        }
+      }
+      if (updatedCount > 0) {
+        await triggerSiteRebuild().catch(() => {});
+      }
+    }
+
+    res.set('Content-Type', 'application/xml; charset=utf-8');
+    res.set('Content-Disposition', `attachment; filename="${issue.slug}-crossref-${batchId}.xml"`);
+    res.send(xml);
+  } catch (err) {
+    console.error('Crossref XML export failed:', err.message);
+    res.status(err.status || 500).json({ msg: err.message || 'Server error' });
   }
 });
 
