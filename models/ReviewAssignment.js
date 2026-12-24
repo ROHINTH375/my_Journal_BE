@@ -11,7 +11,11 @@ const ReviewAssignmentSchema = new mongoose.Schema({
   comments: { type: String, default: '' },
   declineReason: { type: String, default: '' },
   assignedDate: { type: Date, default: Date.now },
-  respondedDate: { type: Date, default: null }
+  respondedDate: { type: Date, default: null },
+  dueDate: {
+    type: Date,
+    default: () => new Date(Date.now() + 14 * 24 * 60 * 60 * 1000)
+  }
 }, { timestamps: true });
 
 ReviewAssignmentSchema.index({ submission: 1, reviewer: 1 }, { unique: true });

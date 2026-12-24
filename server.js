@@ -104,11 +104,13 @@ mongoose.connect(process.env.MONGO_URI)
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/users', require('./routes/userAuth'));
 app.use('/api/articles', require('./routes/articles'));
+app.use('/api/board', require('./routes/board').router);
 app.use('/api/books', require('./routes/books').router);
 app.use('/api/issues', require('./routes/issues'));
 app.use('/api/files', require('./routes/files'));
 app.use('/api/submissions', require('./routes/submissions'));
 app.use('/api/admin', require('./routes/admin'));
+app.use('/api/admin/board', require('./routes/adminBoard'));
 app.use('/api/admin/books', require('./routes/adminBooks'));
 app.use('/api/notifications', require('./routes/notifications'));
 app.use('/api/ojs', require('./routes/ojs'));

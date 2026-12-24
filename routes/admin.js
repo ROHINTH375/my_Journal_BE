@@ -6,6 +6,7 @@ const Article = require('../models/Article');
 const Issue = require('../models/Issue');
 const User = require('../models/User');
 const ReviewAssignment = require('../models/ReviewAssignment');
+const BoardMember = require('../models/BoardMember');
 const { notify } = require('../utils/notify');
 const {
   sendReviewerAssignedEmail,
@@ -318,15 +319,28 @@ router.post('/submissions/:id/reviewers', async (req, res) => {
     const submission = await Submission.findById(req.params.id);
     if (!submission) return res.status(404).json({ msg: 'Submission not found' });
 
-    const { reviewerId } = req.body;
+    const { reviewerId, deadlineDays, dueDate } = req.body;
     if (!reviewerId) return res.status(400).json({ msg: 'reviewerId is required' });
 
     const reviewer = await User.findOne({ _id: reviewerId, role: 'reviewer' });
     if (!reviewer) return res.status(400).json({ msg: 'Reviewer not found' });
 
+    const now = new Date();
+    let computedDueDate;
+    if (dueDate) {
+      computedDueDate = new Date(dueDate);
+    } else {
+      const days = Math.max(1, Math.min(90, Number(deadlineDays) || 14));
+      computedDueDate = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+    }
+
     const assignment = await ReviewAssignment.create({
       submission: submission._id,
-      reviewer: reviewer._id
+      reviewer: reviewer._id,
+      assignedDate: now,
+      dueDate: Number.isNaN(computedDueDate.getTime())
+        ? new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000)
+        : computedDueDate
     });
 
     if (!submission.assignedEditor) {
@@ -471,6 +485,213 @@ router.post('/crossref/export', async (req, res) => {
   } catch (err) {
     console.error('Crossref XML export failed:', err.message);
     res.status(err.status || 500).json({ msg: err.message || 'Server error' });
+  }
+});
+
+// @route   PATCH api/admin/review-assignments/:id
+// @desc    Update a reviewer's deadline (dueDate)
+router.patch('/review-assignments/:id', async (req, res) => {
+  try {
+    const assignment = await ReviewAssignment.findById(req.params.id);
+    if (!assignment) return res.status(404).json({ msg: 'Review assignment not found' });
+    const { dueDate } = req.body || {};
+    if (!dueDate) return res.status(400).json({ msg: 'dueDate is required' });
+    const parsed = new Date(dueDate);
+    if (Number.isNaN(parsed.getTime())) return res.status(400).json({ msg: 'Invalid dueDate' });
+    assignment.dueDate = parsed;
+    await assignment.save();
+    res.json(assignment);
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server error');
+  }
+});
+
+// @route   GET api/admin/overview
+// @desc    Submission overview charts, Editorial Board summary, and detailed Reviewer workload/deadlines
+router.get('/overview', async (req, res) => {
+  try {
+    const now = new Date();
+    const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+    const [submissions, reviewers, assignments, boardMembers] = await Promise.all([
+      Submission.find({}).select('title referenceId status articleType submittedDate acceptedDate').lean(),
+      User.find({ role: 'reviewer' }).select('name email affiliation country keywords createdAt').lean(),
+      ReviewAssignment.find({})
+        .populate('submission', 'title referenceId status submittedDate')
+        .sort({ assignedDate: -1 })
+        .lean(),
+      BoardMember.find({}).lean(),
+    ]);
+
+    const byStatus = {
+      submitted: 0,
+      under_review: 0,
+      revision_requested: 0,
+      accepted: 0,
+      rejected: 0,
+      published: 0,
+    };
+    const byArticleType = {
+      'Original Research Article': 0,
+      'Review Article': 0,
+      'Perspective Article': 0,
+    };
+
+    const decisionDaysList = [];
+    const monthBuckets = new Map();
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+      const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      monthBuckets.set(key, {
+        month: d.toLocaleString('en-US', { month: 'short', year: '2-digit', timeZone: 'UTC' }),
+        count: 0,
+      });
+    }
+
+    for (const s of submissions) {
+      if (Object.prototype.hasOwnProperty.call(byStatus, s.status)) {
+        byStatus[s.status] += 1;
+      }
+      const normType = normalizeArticleType(s.articleType);
+      byArticleType[normType] = (byArticleType[normType] || 0) + 1;
+
+      if (s.submittedDate) {
+        const sd = new Date(s.submittedDate);
+        if (!Number.isNaN(sd.getTime())) {
+          const mKey = `${sd.getUTCFullYear()}-${String(sd.getUTCMonth() + 1).padStart(2, '0')}`;
+          if (monthBuckets.has(mKey)) {
+            monthBuckets.get(mKey).count += 1;
+          }
+          if (s.acceptedDate) {
+            const ad = new Date(s.acceptedDate);
+            if (!Number.isNaN(ad.getTime()) && ad >= sd) {
+              decisionDaysList.push(Math.round((ad - sd) / MS_PER_DAY));
+            }
+          }
+        }
+      }
+    }
+
+    const total = submissions.length;
+    const decided = byStatus.accepted + byStatus.published + byStatus.rejected;
+    const acceptanceRate = decided > 0
+      ? Math.round(((byStatus.accepted + byStatus.published) / decided) * 100)
+      : null;
+    const avgDecisionDays = decisionDaysList.length > 0
+      ? Math.round(decisionDaysList.reduce((a, b) => a + b, 0) / decisionDaysList.length)
+      : null;
+
+    // Reviewer workload & deadlines
+    const byReviewer = new Map();
+    for (const a of assignments) {
+      const rId = String(a.reviewer);
+      if (!byReviewer.has(rId)) byReviewer.set(rId, []);
+      const assignedDate = a.assignedDate ? new Date(a.assignedDate) : new Date(a.createdAt || now);
+      const dueDate = a.dueDate
+        ? new Date(a.dueDate)
+        : new Date(assignedDate.getTime() + 14 * MS_PER_DAY);
+      const isActive = a.status === 'invited' || a.status === 'accepted';
+      const daysRemaining = Math.ceil((dueDate.getTime() - now.getTime()) / MS_PER_DAY);
+      const isOverdue = isActive && dueDate.getTime() < now.getTime();
+
+      byReviewer.get(rId).push({
+        _id: a._id,
+        submissionId: a.submission?._id || null,
+        referenceId: a.submission?.referenceId || '—',
+        submissionTitle: a.submission?.title || 'Submission',
+        submissionStatus: a.submission?.status || '',
+        status: a.status,
+        recommendation: a.recommendation || null,
+        assignedDate,
+        respondedDate: a.respondedDate || null,
+        dueDate,
+        daysRemaining,
+        isOverdue,
+      });
+    }
+
+    let activeAssignmentsTotal = 0;
+    let completedReviewsTotal = 0;
+    let overdueTotal = 0;
+
+    const reviewerRows = reviewers.map((r) => {
+      const list = byReviewer.get(String(r._id)) || [];
+      const activeList = list.filter((x) => x.status === 'invited' || x.status === 'accepted');
+      const invitedCount = list.filter((x) => x.status === 'invited').length;
+      const acceptedCount = list.filter((x) => x.status === 'accepted').length;
+      const completedReviews = list.filter((x) => x.status === 'completed').length;
+      const declinedCount = list.filter((x) => x.status === 'declined').length;
+      const overdueCount = activeList.filter((x) => x.isOverdue).length;
+
+      activeAssignmentsTotal += activeList.length;
+      completedReviewsTotal += completedReviews;
+      overdueTotal += overdueCount;
+
+      const earliestActiveAssignedDate = activeList.length
+        ? activeList.reduce((min, x) => (x.assignedDate < min ? x.assignedDate : min), activeList[0].assignedDate)
+        : null;
+      const nextDeadline = activeList.length
+        ? activeList.reduce((min, x) => (x.dueDate < min ? x.dueDate : min), activeList[0].dueDate)
+        : null;
+
+      return {
+        _id: r._id,
+        name: r.name,
+        email: r.email,
+        affiliation: r.affiliation,
+        country: r.country,
+        keywords: r.keywords || [],
+        memberSince: r.createdAt,
+        activeAssignments: activeList.length,
+        invitedCount,
+        acceptedCount,
+        completedReviews,
+        declinedCount,
+        overdueCount,
+        earliestActiveAssignedDate,
+        nextDeadline,
+        assignments: list,
+      };
+    });
+
+    reviewerRows.sort((a, b) => b.activeAssignments - a.activeAssignments || b.overdueCount - a.overdueCount || b.completedReviews - a.completedReviews);
+
+    // Editorial board summary
+    const activeBoard = boardMembers.filter((m) => m.active !== false);
+    const boardByRole = {
+      'editor-in-chief': activeBoard.filter((m) => m.role === 'editor-in-chief').length,
+      'associate-editor': activeBoard.filter((m) => m.role === 'associate-editor').length,
+      'board-member': activeBoard.filter((m) => m.role === 'board-member').length,
+    };
+
+    res.json({
+      submissionStats: {
+        total,
+        activePipeline: byStatus.submitted + byStatus.under_review + byStatus.revision_requested + byStatus.accepted,
+        byStatus,
+        byArticleType,
+        acceptanceRate,
+        avgDecisionDays,
+        monthlyTrend: Array.from(monthBuckets.values()),
+      },
+      reviewerStats: {
+        totalReviewers: reviewerRows.length,
+        activeAssignmentsTotal,
+        completedReviewsTotal,
+        overdueTotal,
+        reviewers: reviewerRows,
+      },
+      boardSummary: {
+        total: boardMembers.length,
+        activeCount: activeBoard.length,
+        byRole: boardByRole,
+        meetsIssnMinimum: activeBoard.length >= 5 && boardByRole['editor-in-chief'] >= 1,
+      },
+    });
+  } catch (err) {
+    console.error('Admin overview failed:', err.message);
+    res.status(500).send('Server error');
   }
 });
 
