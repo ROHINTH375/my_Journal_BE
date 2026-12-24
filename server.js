@@ -43,10 +43,13 @@ const allowedOrigins = [
   process.env.OJS_PUBLIC_URL,
   'https://crossfieldjournal.org',
   'https://www.crossfieldjournal.org',
+  'https://publishers.crossfieldjournal.org',
+  'https://press.crossfieldjournal.org',
   'https://ojs.crossfieldjournal.org',
   'https://rohinth375.github.io',
   'https://journalwebsite1904-one.vercel.app',
-  'http://localhost:3000'
+  'http://localhost:3000',
+  'http://localhost:3001'
 ].filter(Boolean);
 
 // Shared by the REST CORS middleware and the Socket.IO CORS check below, so
@@ -57,9 +60,9 @@ function isOriginAllowed(origin) {
     allowedOrigins.includes(origin) ||
     origin.startsWith('http://localhost') ||
     origin.startsWith('http://127.0.0.1') ||
-    // Preview deployments get random *.vercel.app subdomains per build —
-    // allow the whole subdomain rather than chasing each one.
-    /^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin)
+    // Preview deployments get random *.vercel.app / *.pages.dev subdomains
+    /^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin) ||
+    /^https:\/\/[a-z0-9-]+\.pages\.dev$/.test(origin)
   );
 }
 
@@ -101,10 +104,12 @@ mongoose.connect(process.env.MONGO_URI)
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/users', require('./routes/userAuth'));
 app.use('/api/articles', require('./routes/articles'));
+app.use('/api/books', require('./routes/books').router);
 app.use('/api/issues', require('./routes/issues'));
 app.use('/api/files', require('./routes/files'));
 app.use('/api/submissions', require('./routes/submissions'));
 app.use('/api/admin', require('./routes/admin'));
+app.use('/api/admin/books', require('./routes/adminBooks'));
 app.use('/api/notifications', require('./routes/notifications'));
 app.use('/api/ojs', require('./routes/ojs'));
 
