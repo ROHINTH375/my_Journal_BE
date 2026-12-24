@@ -39,7 +39,7 @@ router.get('/', async (req, res) => {
   try {
     const filter = {};
     if (req.query.issue) {
-      const issue = await Issue.findOne({ slug: req.query.issue });
+      const issue = await Issue.findOne({ slug: String(req.query.issue) });
       if (!issue) return res.json([]);
       filter.issue = issue._id;
     }

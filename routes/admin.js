@@ -62,7 +62,7 @@ function slugify(title) {
 router.get('/submissions', async (req, res) => {
   try {
     const filter = {};
-    if (req.query.status) filter.status = req.query.status;
+    if (req.query.status) filter.status = String(req.query.status);
     const submissions = await Submission.find(filter)
       .populate('assignedEditor', 'name email')
       .sort({ submittedDate: -1 });

@@ -1,6 +1,14 @@
 const express = require('express');
+const crypto = require('crypto');
 const router = express.Router();
 const { checkOjsHealth, getOjsConfig, syncFromOjs } = require('../utils/ojs');
+
+function safeSecretEqual(a, b) {
+  if (!a || !b) return false;
+  const ha = crypto.createHash('sha256').update(String(a)).digest();
+  const hb = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
 
 // @route   GET /api/ojs/status
 // @desc    Public OJS configuration & connectivity summary (no secrets exposed)
@@ -24,8 +32,8 @@ router.post('/webhook', async (req, res) => {
     return res.status(501).json({ msg: 'OJS_WEBHOOK_SECRET is not configured on this server' });
   }
 
-  const provided = req.get('x-ojs-webhook-secret') || req.query.secret || req.body?.secret;
-  if (provided !== cfg.webhookSecret) {
+  const provided = req.get('x-ojs-webhook-secret') || req.body?.secret;
+  if (!safeSecretEqual(provided, cfg.webhookSecret)) {
     return res.status(401).json({ msg: 'Invalid webhook secret' });
   }
 

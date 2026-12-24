@@ -29,9 +29,24 @@ app.use(helmet());
 
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 1000
+  max: 1000,
+  standardHeaders: true,
+  legacyHeaders: false
 });
 app.use('/api/', limiter);
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 25,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { msg: 'Too many authentication attempts. Please try again in 15 minutes.' }
+});
+app.use('/api/auth/login', authLimiter);
+app.use('/api/users/login', authLimiter);
+app.use('/api/users/register', authLimiter);
+app.use('/api/users/password', authLimiter);
+app.use('/api/ojs/webhook', authLimiter);
 
 app.use(express.json({ limit: '100kb' }));
 app.use(cookieParser());
@@ -39,6 +54,7 @@ app.use(cookieParser());
 const allowedOrigins = [
   process.env.CLIENT_URL,
   process.env.FRONTEND_URL,
+  process.env.PUBLISHER_URL,
   process.env.OJS_URL,
   process.env.OJS_PUBLIC_URL,
   'https://crossfieldjournal.org',
@@ -46,24 +62,25 @@ const allowedOrigins = [
   'https://publishers.crossfieldjournal.org',
   'https://press.crossfieldjournal.org',
   'https://ojs.crossfieldjournal.org',
+  'https://my-journal-fe.rohinths-dev.workers.dev',
+  'https://crossfield-publishers.rohinths-dev.workers.dev',
   'https://rohinth375.github.io',
   'https://journalwebsite1904-one.vercel.app',
-  'http://localhost:3000',
-  'http://localhost:3001'
+  ...(process.env.NODE_ENV !== 'production' ? ['http://localhost:3000', 'http://localhost:3001'] : [])
 ].filter(Boolean);
 
 // Shared by the REST CORS middleware and the Socket.IO CORS check below, so
 // the two surfaces can't drift out of sync.
 function isOriginAllowed(origin) {
-  return (
-    !origin ||
-    allowedOrigins.includes(origin) ||
-    origin.startsWith('http://localhost') ||
-    origin.startsWith('http://127.0.0.1') ||
-    // Preview deployments get random *.vercel.app / *.pages.dev subdomains
-    /^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin) ||
-    /^https:\/\/[a-z0-9-]+\.pages\.dev$/.test(origin)
-  );
+  if (!origin) return true;
+  if (allowedOrigins.includes(origin)) return true;
+  if (
+    process.env.NODE_ENV !== 'production' &&
+    (origin.startsWith('http://localhost') || origin.startsWith('http://127.0.0.1'))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 app.use(cors({
@@ -82,8 +99,14 @@ app.use(cors({
 // skipped for the same Express 5 compatibility reason tyreshop-server dropped it.
 const sanitizeObject = (obj) => {
   if (!obj || typeof obj !== 'object') return;
-  for (const key in obj) {
-    if (key.startsWith('$')) {
+  for (const key of Object.keys(obj)) {
+    if (
+      key.startsWith('$') ||
+      key.includes('.') ||
+      key === '__proto__' ||
+      key === 'constructor' ||
+      key === 'prototype'
+    ) {
       delete obj[key];
     } else if (typeof obj[key] === 'object') {
       sanitizeObject(obj[key]);

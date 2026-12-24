@@ -1,4 +1,5 @@
 const express = require('express');
+const crypto = require('crypto');
 const router = express.Router();
 const Submission = require('../models/Submission');
 const upload = require('../utils/upload');
@@ -12,7 +13,7 @@ const KEYWORDS = require('../config/keywords');
 
 function generateReferenceId() {
   const year = new Date().getFullYear();
-  const rand = Math.floor(1000 + Math.random() * 9000);
+  const rand = crypto.randomInt(1000, 10000);
   return `CF-${year}-${rand}`;
 }
 
@@ -42,6 +43,10 @@ router.post('/', userAuth, requireRole('author'), upload.single('manuscript'), a
 
     if (!Array.isArray(parsedAuthors) || parsedAuthors.length === 0) {
       return res.status(400).json({ msg: 'At least one author is required' });
+    }
+    const corrEmail = String(parsedCorresponding?.email || '').trim();
+    if (!parsedCorresponding?.name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(corrEmail)) {
+      return res.status(400).json({ msg: 'A valid correspondingAuthor name and email are required' });
     }
 
     const cleanKeywords = Array.isArray(parsedKeywords)

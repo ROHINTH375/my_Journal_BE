@@ -7,18 +7,30 @@ const Book = require('../models/Book');
 const { serializeBook } = require('./books');
 const { getBucket, uploadBuffer } = require('../utils/gridfs');
 
+const COVER_MIMETYPES = new Set(['image/jpeg', 'image/pjpeg', 'image/png', 'image/webp']);
+const EBOOK_MIMETYPES = new Set([
+  'application/pdf',
+  'application/epub+zip',
+  'application/zip',
+  'application/octet-stream',
+]);
+
 const bookUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 50 * 1024 * 1024 }, // 50 MB max for PDF/EPUB & high-res cover
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname || '').toLowerCase();
+    const mime = String(file.mimetype || '').toLowerCase();
     if (file.fieldname === 'cover') {
-      if (['.jpg', '.jpeg', '.png', '.webp'].includes(ext)) return cb(null, true);
+      if (['.jpg', '.jpeg', '.png', '.webp'].includes(ext) && COVER_MIMETYPES.has(mime)) {
+        return cb(null, true);
+      }
       return cb(new Error('Cover image must be .jpg, .jpeg, .png, or .webp'));
     }
     if (file.fieldname === 'ebook' || file.fieldname === 'epub') {
-      if (['.pdf', '.epub'].includes(ext)) return cb(null, true);
-      return cb(new Error('E-Book file must be .pdf or .epub'));
+      if (ext === '.pdf' && mime === 'application/pdf') return cb(null, true);
+      if (ext === '.epub' && EBOOK_MIMETYPES.has(mime) && mime !== 'application/pdf') return cb(null, true);
+      return cb(new Error('E-Book file must be a valid .pdf or .epub'));
     }
     cb(new Error('Unexpected upload field'));
   },
@@ -207,6 +219,12 @@ router.post('/', handleUpload, async (req, res) => {
 
     const cleanStatus = status === 'published' ? 'published' : 'draft';
     const isOA = openAccess === undefined ? true : String(openAccess) !== 'false';
+    const cleanLicenseUrl = String(
+      licenseUrl !== undefined ? licenseUrl : (isOA ? 'https://creativecommons.org/licenses/by/4.0/' : '')
+    ).trim();
+    if (cleanLicenseUrl && !/^https?:\/\//i.test(cleanLicenseUrl)) {
+      return res.status(400).json({ msg: 'License URL must begin with http:// or https://' });
+    }
     const yearNum = Number(publicationYear) || new Date().getUTCFullYear();
     const pagesNum = pages ? Number(pages) : null;
 
@@ -228,9 +246,7 @@ router.post('/', handleUpload, async (req, res) => {
       format: Book.FORMATS.includes(format) ? format : 'E-Book (PDF)',
       openAccess: isOA,
       license: String(license || (isOA ? 'CC BY 4.0' : 'All Rights Reserved')).trim(),
-      licenseUrl: String(
-        licenseUrl || (isOA ? 'https://creativecommons.org/licenses/by/4.0/' : '')
-      ).trim(),
+      licenseUrl: cleanLicenseUrl,
       price: String(price || (isOA ? 'Open Access (Free)' : '')).trim(),
       coverFileId,
       ebookFileId,
@@ -305,7 +321,13 @@ router.put('/:id', handleUpload, async (req, res) => {
     if (format && Book.FORMATS.includes(format)) book.format = format;
     if (openAccess !== undefined) book.openAccess = String(openAccess) !== 'false';
     if (license !== undefined) book.license = String(license).trim();
-    if (licenseUrl !== undefined) book.licenseUrl = String(licenseUrl).trim();
+    if (licenseUrl !== undefined) {
+      const cleanLicenseUrl = String(licenseUrl).trim();
+      if (cleanLicenseUrl && !/^https?:\/\//i.test(cleanLicenseUrl)) {
+        return res.status(400).json({ msg: 'License URL must begin with http:// or https://' });
+      }
+      book.licenseUrl = cleanLicenseUrl;
+    }
     if (price !== undefined) book.price = String(price).trim();
 
     if (status === 'published' || status === 'draft') {
