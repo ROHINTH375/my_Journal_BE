@@ -57,6 +57,9 @@ router.post('/', async (req, res) => {
         msg: 'Name, designation, field, complete affiliation/address, country, institutional email, and institutional profile URL are required.',
       });
     }
+    if (!/^https?:\/\//i.test(String(profileUrl).trim())) {
+      return res.status(400).json({ msg: 'Institutional profile URL must begin with http:// or https://' });
+    }
 
     const member = new BoardMember({
       name: String(name).trim(),
@@ -113,7 +116,13 @@ router.put('/:id', async (req, res) => {
     if (affiliation !== undefined) member.affiliation = String(affiliation).trim();
     if (country !== undefined) member.country = String(country).trim();
     if (email !== undefined) member.email = String(email).trim().toLowerCase();
-    if (profileUrl !== undefined) member.profileUrl = String(profileUrl).trim();
+    if (profileUrl !== undefined) {
+      const cleanUrl = String(profileUrl).trim();
+      if (!/^https?:\/\//i.test(cleanUrl)) {
+        return res.status(400).json({ msg: 'Institutional profile URL must begin with http:// or https://' });
+      }
+      member.profileUrl = cleanUrl;
+    }
     if (joinedDate !== undefined && joinedDate) member.joinedDate = new Date(joinedDate);
     if (active !== undefined) member.active = Boolean(active);
 
