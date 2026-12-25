@@ -1,4 +1,5 @@
 const { Resend } = require('resend');
+const nodemailer = require('nodemailer');
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -16,22 +17,43 @@ function getClient() {
   return client;
 }
 
-// Throws rather than silently no-op'ing — a password reset or assignment
-// notice that silently fails to send is worse than a loud 500, since the
-// caller has no other way to know the email never went out.
+let smtpTransporter = null;
+function getSmtpTransporter() {
+  if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASS) return null;
+  if (!smtpTransporter) {
+    const port = Number(process.env.SMTP_PORT || 465);
+    smtpTransporter = nodemailer.createTransport({
+      host: process.env.SMTP_HOST,
+      port,
+      secure: port === 465,
+      auth: {
+        user: process.env.SMTP_USER,
+        pass: process.env.SMTP_PASS,
+      },
+    });
+  }
+  return smtpTransporter;
+}
+
+// Supports either Resend (RESEND_API_KEY) or Hostinger/generic SMTP (SMTP_HOST + SMTP_USER + SMTP_PASS).
 async function sendEmail({ to, subject, html }) {
+  const from = process.env.EMAIL_FROM || process.env.SMTP_USER || 'editor@crossfieldjournal.org';
   const resend = getClient();
-  if (!resend) {
-    throw new Error('Email is not configured (RESEND_API_KEY missing) — cannot send this message');
+  if (resend) {
+    const { error } = await resend.emails.send({ from, to, subject, html });
+    if (error) {
+      throw new Error(`Resend error: ${error.message || error}`);
+    }
+    return;
   }
-  const from = process.env.EMAIL_FROM;
-  if (!from) {
-    throw new Error('EMAIL_FROM is not configured — cannot send this message');
+
+  const transporter = getSmtpTransporter();
+  if (transporter) {
+    await transporter.sendMail({ from, to, subject, html });
+    return;
   }
-  const { error } = await resend.emails.send({ from, to, subject, html });
-  if (error) {
-    throw new Error(`Resend error: ${error.message || error}`);
-  }
+
+  throw new Error('Email is not configured (set RESEND_API_KEY or SMTP_HOST/SMTP_USER/SMTP_PASS)');
 }
 
 function sendPasswordResetEmail(to, resetUrl) {
@@ -94,8 +116,23 @@ function sendEditorialDecisionEmail(to, referenceId, title, status, note, dashbo
   });
 }
 
+function sendAdminPasswordResetEmail(to, resetUrl) {
+  const safeUrl = escapeHtml(resetUrl);
+  return sendEmail({
+    to,
+    subject: 'Reset your Crossfield Admin password',
+    html: `
+      <p>Someone requested a password reset for your Crossfield Editorial / Publisher Admin account.</p>
+      <p><a href="${safeUrl}">Click here to set a new admin password</a>. This link expires in 1 hour.</p>
+      <p>If you didn't request this, you can safely ignore this email.</p>
+    `
+  });
+}
+
 async function trySendEmail(fn) {
-  if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) return false;
+  const hasResend = Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
+  const hasSmtp = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+  if (!hasResend && !hasSmtp) return false;
   try {
     await fn();
     return true;
@@ -109,6 +146,7 @@ module.exports = {
   sendEmail,
   trySendEmail,
   sendPasswordResetEmail,
+  sendAdminPasswordResetEmail,
   sendReviewerAssignedEmail,
   sendSubmissionReceivedEmail,
   sendEditorialDecisionEmail,

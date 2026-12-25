@@ -43,6 +43,7 @@ const authLimiter = rateLimit({
   message: { msg: 'Too many authentication attempts. Please try again in 15 minutes.' }
 });
 app.use('/api/auth/login', authLimiter);
+app.use('/api/auth/password', authLimiter);
 app.use('/api/users/login', authLimiter);
 app.use('/api/users/register', authLimiter);
 app.use('/api/users/password', authLimiter);

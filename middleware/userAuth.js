@@ -1,9 +1,10 @@
 const jwt = require('jsonwebtoken');
+const User = require('../models/User');
 
 // Mirrors middleware/auth.js but reads a separate cookie ('user_token', not
 // 'token') so an Editor session and an Author/Reviewer session can coexist
 // in the same browser without clobbering each other.
-function userAuth(req, res, next) {
+async function userAuth(req, res, next) {
   const token = req.cookies.user_token || req.header('x-user-auth-token');
 
   if (!token) {
@@ -12,7 +13,15 @@ function userAuth(req, res, next) {
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    req.user = decoded.user;
+    const userId = decoded?.user?.id;
+    if (!userId) {
+      return res.status(401).json({ msg: 'Token is not valid' });
+    }
+    const user = await User.findById(userId).select('_id role tokenVersion');
+    if (!user || (user.tokenVersion || 0) !== (decoded.user.tokenVersion || 0)) {
+      return res.status(401).json({ msg: 'Session expired. Please log in again.' });
+    }
+    req.user = { id: user.id, role: user.role };
     next();
   } catch (err) {
     res.status(401).json({ msg: 'Token is not valid' });

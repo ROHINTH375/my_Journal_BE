@@ -1,8 +1,10 @@
 const express = require('express');
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 const router = express.Router();
 const Submission = require('../models/Submission');
 const upload = require('../utils/upload');
+const { verifyFileMagic } = require('../utils/magicBytes');
 const { uploadBuffer } = require('../utils/gridfs');
 const userAuth = require('../middleware/userAuth');
 const { requireRole } = userAuth;
@@ -47,6 +49,11 @@ router.post('/', userAuth, requireRole('author'), upload.single('manuscript'), a
     const corrEmail = String(parsedCorresponding?.email || '').trim();
     if (!parsedCorresponding?.name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(corrEmail)) {
       return res.status(400).json({ msg: 'A valid correspondingAuthor name and email are required' });
+    }
+
+    const magicCheck = verifyFileMagic(req.file.buffer, req.file.originalname, ['.pdf', '.doc', '.docx']);
+    if (!magicCheck.ok) {
+      return res.status(400).json({ msg: magicCheck.msg });
     }
 
     const cleanKeywords = Array.isArray(parsedKeywords)
@@ -139,8 +146,15 @@ router.post('/', userAuth, requireRole('author'), upload.single('manuscript'), a
 // @access  Author only (must own the submission)
 router.post('/:id/revise', userAuth, requireRole('author'), upload.single('manuscript'), async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid submission id' });
+    }
     if (!req.file) {
       return res.status(400).json({ msg: 'Revised manuscript file is required' });
+    }
+    const magicCheck = verifyFileMagic(req.file.buffer, req.file.originalname, ['.pdf', '.doc', '.docx']);
+    if (!magicCheck.ok) {
+      return res.status(400).json({ msg: magicCheck.msg });
     }
 
     const submission = await Submission.findOne({ _id: req.params.id, author: req.user.id });

@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const identify = require('../middleware/identify');
 const Notification = require('../models/Notification');
@@ -24,6 +25,9 @@ router.get('/', async (req, res) => {
 // @route   PATCH api/notifications/:id/read
 router.patch('/:id/read', async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid notification id' });
+    }
     const notification = await Notification.findOneAndUpdate(
       { _id: req.params.id, recipientType: req.actor.type, recipient: req.actor.id },
       { read: true },

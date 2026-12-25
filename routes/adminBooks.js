@@ -1,11 +1,32 @@
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
+const mongoose = require('mongoose');
 const path = require('path');
 const auth = require('../middleware/auth');
 const Book = require('../models/Book');
 const { serializeBook } = require('./books');
 const { getBucket, uploadBuffer } = require('../utils/gridfs');
+const { verifyFileMagic } = require('../utils/magicBytes');
+
+function validateBookUploads(files) {
+  const coverFile = files?.cover?.[0];
+  const ebookFile = files?.ebook?.[0];
+  const epubFile = files?.epub?.[0];
+  if (coverFile) {
+    const check = verifyFileMagic(coverFile.buffer, coverFile.originalname, ['.jpg', '.jpeg', '.png', '.webp']);
+    if (!check.ok) return { error: `Cover: ${check.msg}` };
+  }
+  if (ebookFile) {
+    const check = verifyFileMagic(ebookFile.buffer, ebookFile.originalname, ['.pdf', '.epub']);
+    if (!check.ok) return { error: `E-Book: ${check.msg}` };
+  }
+  if (epubFile) {
+    const check = verifyFileMagic(epubFile.buffer, epubFile.originalname, ['.epub']);
+    if (!check.ok) return { error: `EPUB: ${check.msg}` };
+  }
+  return { coverFile, ebookFile, epubFile };
+}
 
 const COVER_MIMETYPES = new Set(['image/jpeg', 'image/pjpeg', 'image/png', 'image/webp']);
 const EBOOK_MIMETYPES = new Set([
@@ -158,6 +179,9 @@ router.get('/', async (req, res) => {
 // @route   GET /api/admin/books/:id
 router.get('/:id', async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid book id' });
+    }
     const book = await Book.findById(req.params.id);
     if (!book) return res.status(404).json({ msg: 'Book not found' });
     res.json(serializeBook(book, true));
@@ -202,10 +226,12 @@ router.post('/', handleUpload, async (req, res) => {
       return res.status(400).json({ msg: 'At least one author or editor is required' });
     }
 
+    const validated = validateBookUploads(req.files);
+    if (validated.error) {
+      return res.status(400).json({ msg: validated.error });
+    }
+    const { coverFile, ebookFile, epubFile } = validated;
     const uniqueSlug = await ensureUniqueSlug(slug || title);
-    const coverFile = req.files?.cover?.[0];
-    const ebookFile = req.files?.ebook?.[0];
-    const epubFile = req.files?.epub?.[0];
 
     const coverFileId = coverFile
       ? await uploadBuffer(coverFile.buffer, coverFile.originalname, coverFile.mimetype)
@@ -267,6 +293,9 @@ router.post('/', handleUpload, async (req, res) => {
 // @desc    Update book details and optionally replace cover or e-book files
 router.put('/:id', handleUpload, async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid book id' });
+    }
     const book = await Book.findById(req.params.id);
     if (!book) return res.status(404).json({ msg: 'Book not found' });
 
@@ -337,9 +366,11 @@ router.put('/:id', handleUpload, async (req, res) => {
       book.status = status;
     }
 
-    const coverFile = req.files?.cover?.[0];
-    const ebookFile = req.files?.ebook?.[0];
-    const epubFile = req.files?.epub?.[0];
+    const validated = validateBookUploads(req.files);
+    if (validated.error) {
+      return res.status(400).json({ msg: validated.error });
+    }
+    const { coverFile, ebookFile, epubFile } = validated;
 
     if (coverFile) {
       const oldId = book.coverFileId;
@@ -368,6 +399,9 @@ router.put('/:id', handleUpload, async (req, res) => {
 // @route   PATCH /api/admin/books/:id/status
 router.patch('/:id/status', async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid book id' });
+    }
     const book = await Book.findById(req.params.id);
     if (!book) return res.status(404).json({ msg: 'Book not found' });
     const next = req.body.status === 'published' ? 'published' : 'draft';
@@ -386,6 +420,9 @@ router.patch('/:id/status', async (req, res) => {
 // @route   DELETE /api/admin/books/:id
 router.delete('/:id', async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid book id' });
+    }
     const book = await Book.findById(req.params.id);
     if (!book) return res.status(404).json({ msg: 'Book not found' });
     await deleteGridFsFile(book.coverFileId);

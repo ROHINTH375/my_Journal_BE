@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -27,7 +28,7 @@ function setUserCookie(res, token) {
 
 function signUserToken(user) {
   return new Promise((resolve, reject) => {
-    const payload = { user: { id: user.id, role: user.role } };
+    const payload = { user: { id: user.id, role: user.role, tokenVersion: user.tokenVersion || 0 } };
     jwt.sign(payload, process.env.JWT_SECRET, { expiresIn: '4d' }, (err, token) => {
       if (err) reject(err);
       else resolve(token);
@@ -68,9 +69,13 @@ router.get('/keywords', (req, res) => {
 router.post('/register', async (req, res) => {
   try {
     const { name, email, password, role, affiliation, country, keywords, bio } = req.body;
+    const cleanEmail = String(email || '').trim().toLowerCase();
 
-    if (!name || !email || !password || !role) {
+    if (!name || !cleanEmail || !password || !role) {
       return res.status(400).json({ msg: 'name, email, password, and role are required' });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ msg: 'Please provide a valid email address' });
     }
     if (!ROLES.includes(role)) {
       return res.status(400).json({ msg: `role must be one of ${ROLES.join(', ')}` });
@@ -81,7 +86,7 @@ router.post('/register', async (req, res) => {
     const keywordError = validateKeywords(keywords || []);
     if (keywordError) return res.status(400).json({ msg: keywordError });
 
-    const existing = await User.findOne({ email });
+    const existing = await User.findOne({ email: cleanEmail });
     if (existing) {
       return res.status(400).json({ msg: 'An account with that email already exists' });
     }
@@ -90,7 +95,7 @@ router.post('/register', async (req, res) => {
     const hashed = await bcrypt.hash(password, salt);
 
     const user = new User({
-      name, email, password: hashed, role,
+      name: String(name).trim(), email: cleanEmail, password: hashed, role,
       affiliation: affiliation || '', country: country || '',
       keywords: keywords || [], bio: bio || ''
     });
@@ -98,7 +103,7 @@ router.post('/register', async (req, res) => {
 
     const token = await signUserToken(user);
     setUserCookie(res, token);
-    res.status(201).json({ user: publicUser(user) });
+    res.status(201).json({ token, user: publicUser(user) });
   } catch (err) {
     console.error(err.message);
     res.status(500).send('Server error');
@@ -109,11 +114,12 @@ router.post('/register', async (req, res) => {
 // @access  Public
 router.post('/login', async (req, res) => {
   const { email, password } = req.body;
-  if (!email || !password) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !password) {
     return res.status(400).json({ msg: 'Email and password are required' });
   }
   try {
-    const user = await User.findOne({ email });
+    const user = await User.findOne({ email: cleanEmail });
     if (!user) return res.status(400).json({ msg: 'Invalid credentials' });
 
     const isMatch = await bcrypt.compare(password, user.password);
@@ -121,7 +127,7 @@ router.post('/login', async (req, res) => {
 
     const token = await signUserToken(user);
     setUserCookie(res, token);
-    res.json({ user: publicUser(user) });
+    res.json({ token, user: publicUser(user) });
   } catch (err) {
     console.error(err.message);
     res.status(500).send('Server error');
@@ -198,8 +204,11 @@ router.patch('/me/password', userAuth, async (req, res) => {
 
     const salt = await bcrypt.genSalt(10);
     user.password = await bcrypt.hash(newPassword, salt);
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
-    res.json({ msg: 'Password updated' });
+    const token = await signUserToken(user);
+    setUserCookie(res, token);
+    res.json({ msg: 'Password updated', token });
   } catch (err) {
     console.error(err.message);
     res.status(500).send('Server error');
@@ -210,14 +219,15 @@ router.patch('/me/password', userAuth, async (req, res) => {
 // @access  Public
 router.post('/password/forgot', async (req, res) => {
   const { email } = req.body;
-  if (!email) return res.status(400).json({ msg: 'Email is required' });
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return res.status(400).json({ msg: 'Email is required' });
 
   // Always the same response regardless of whether the account exists, so
   // this endpoint can't be used to enumerate registered emails.
   const generic = { msg: 'If an account exists for that email, a reset link has been sent.' };
 
   try {
-    const user = await User.findOne({ email });
+    const user = await User.findOne({ email: cleanEmail });
     if (!user) return res.json(generic);
 
     const rawToken = crypto.randomBytes(32).toString('hex');
@@ -226,8 +236,8 @@ router.post('/password/forgot', async (req, res) => {
     await user.save();
 
     const feBase = (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'http://localhost:3000').replace(/\/+$/, '');
-    const resetUrl = `${feBase}/reset-password?token=${rawToken}&email=${encodeURIComponent(email)}`;
-    await sendPasswordResetEmail(email, resetUrl);
+    const resetUrl = `${feBase}/reset-password?token=${rawToken}&email=${encodeURIComponent(cleanEmail)}`;
+    await sendPasswordResetEmail(cleanEmail, resetUrl);
 
     res.json(generic);
   } catch (err) {
@@ -242,7 +252,8 @@ router.post('/password/forgot', async (req, res) => {
 // @access  Public
 router.post('/password/reset', async (req, res) => {
   const { email, token, newPassword } = req.body;
-  if (!email || !token || !newPassword) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !token || !newPassword) {
     return res.status(400).json({ msg: 'email, token, and newPassword are required' });
   }
   if (newPassword.length < 8) {
@@ -251,7 +262,7 @@ router.post('/password/reset', async (req, res) => {
   try {
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
     const user = await User.findOne({
-      email,
+      email: cleanEmail,
       resetTokenHash: tokenHash,
       resetTokenExpires: { $gt: new Date() }
     });
@@ -261,6 +272,7 @@ router.post('/password/reset', async (req, res) => {
     user.password = await bcrypt.hash(newPassword, salt);
     user.resetTokenHash = null;
     user.resetTokenExpires = null;
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
 
     res.json({ msg: 'Password reset — you can now log in' });
@@ -301,12 +313,15 @@ router.get('/me/assignments', userAuth, requireRole('reviewer'), async (req, res
 // @access  Reviewer only
 router.patch('/me/assignments/:id/respond', userAuth, requireRole('reviewer'), async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid assignment id' });
+    }
     const assignment = await ReviewAssignment.findOne({ _id: req.params.id, reviewer: req.user.id })
       .populate('submission');
     if (!assignment) return res.status(404).json({ msg: 'Assignment not found' });
 
-    if (assignment.status === 'completed') {
-      return res.status(400).json({ msg: 'This review has already been submitted' });
+    if (assignment.status !== 'invited') {
+      return res.status(400).json({ msg: `Invitation has already been ${assignment.status}` });
     }
 
     const { action, reason } = req.body;
@@ -342,10 +357,16 @@ router.patch('/me/assignments/:id/respond', userAuth, requireRole('reviewer'), a
 // @access  Reviewer only
 router.patch('/me/assignments/:id', userAuth, requireRole('reviewer'), async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid assignment id' });
+    }
     const assignment = await ReviewAssignment.findOne({ _id: req.params.id, reviewer: req.user.id })
       .populate('submission');
     if (!assignment) return res.status(404).json({ msg: 'Assignment not found' });
 
+    if (assignment.status === 'invited') {
+      return res.status(400).json({ msg: 'Accept the review invitation before submitting a review' });
+    }
     if (assignment.status === 'declined') {
       return res.status(400).json({ msg: 'Cannot submit a review after declining the invitation' });
     }

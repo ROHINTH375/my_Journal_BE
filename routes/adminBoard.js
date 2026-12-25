@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const auth = require('../middleware/auth');
 const BoardMember = require('../models/BoardMember');
@@ -91,6 +92,9 @@ router.post('/', async (req, res) => {
 // @route   PUT /api/admin/board/:id
 router.put('/:id', async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid board member id' });
+    }
     const member = await BoardMember.findById(req.params.id);
     if (!member) return res.status(404).json({ msg: 'Editorial board member not found' });
 
@@ -142,6 +146,9 @@ router.put('/:id', async (req, res) => {
 // @route   DELETE /api/admin/board/:id
 router.delete('/:id', async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid board member id' });
+    }
     const member = await BoardMember.findById(req.params.id);
     if (!member) return res.status(404).json({ msg: 'Editorial board member not found' });
     await member.deleteOne();

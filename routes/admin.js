@@ -1,12 +1,15 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const auth = require('../middleware/auth');
+const Editor = require('../models/Editor');
 const Submission = require('../models/Submission');
 const Article = require('../models/Article');
 const Issue = require('../models/Issue');
 const User = require('../models/User');
 const ReviewAssignment = require('../models/ReviewAssignment');
 const BoardMember = require('../models/BoardMember');
+const { getBucket } = require('../utils/gridfs');
 const { notify } = require('../utils/notify');
 const {
   sendReviewerAssignedEmail,
@@ -110,6 +113,9 @@ router.get('/submissions', async (req, res) => {
 // @route   GET api/admin/submissions/:id
 router.get('/submissions/:id', async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid submission id' });
+    }
     const submission = await Submission.findById(req.params.id)
       .populate('assignedEditor', 'name email')
       .populate('articleId');
@@ -125,6 +131,9 @@ router.get('/submissions/:id', async (req, res) => {
 // @desc    Update status, append a review note, or (re)assign an editor
 router.patch('/submissions/:id', async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid submission id' });
+    }
     const submission = await Submission.findById(req.params.id);
     if (!submission) return res.status(404).json({ msg: 'Submission not found' });
 
@@ -136,12 +145,17 @@ router.patch('/submissions/:id', async (req, res) => {
       if (!Submission.STATUSES.includes(status)) {
         return res.status(400).json({ msg: `status must be one of ${Submission.STATUSES.join(', ')}` });
       }
+      if (submission.status === 'published') {
+        return res.status(400).json({ msg: 'Published submissions cannot change workflow status directly' });
+      }
       if (status === 'published') {
         return res.status(400).json({ msg: 'Use POST /api/admin/submissions/:id/publish to publish' });
       }
       submission.status = status;
       if (status === 'accepted' && !submission.acceptedDate) {
         submission.acceptedDate = new Date();
+      } else if (status !== 'accepted') {
+        submission.acceptedDate = null;
       }
     }
 
@@ -154,7 +168,18 @@ router.patch('/submissions/:id', async (req, res) => {
     }
 
     if (assignedEditor !== undefined) {
-      submission.assignedEditor = assignedEditor || null;
+      if (assignedEditor) {
+        if (!mongoose.Types.ObjectId.isValid(assignedEditor)) {
+          return res.status(400).json({ msg: 'Invalid assignedEditor id' });
+        }
+        const editorExists = await Editor.exists({ _id: assignedEditor });
+        if (!editorExists) {
+          return res.status(400).json({ msg: 'Assigned editor account not found' });
+        }
+        submission.assignedEditor = assignedEditor;
+      } else {
+        submission.assignedEditor = null;
+      }
     } else if (!submission.assignedEditor) {
       submission.assignedEditor = req.editor.id;
     }
@@ -198,6 +223,9 @@ router.patch('/submissions/:id', async (req, res) => {
 // @desc    Record pre-review similarity / plagiarism check screening status & percentage
 router.patch('/submissions/:id/similarity', async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid submission id' });
+    }
     const submission = await Submission.findById(req.params.id);
     if (!submission) return res.status(404).json({ msg: 'Submission not found' });
 
@@ -273,6 +301,9 @@ router.patch('/submissions/:id/similarity', async (req, res) => {
 // @desc    Turn an accepted submission into a published Article
 router.post('/submissions/:id/publish', async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid submission id' });
+    }
     const submission = await Submission.findById(req.params.id);
     if (!submission) return res.status(404).json({ msg: 'Submission not found' });
     if (submission.status !== 'accepted') {
@@ -366,6 +397,9 @@ router.get('/reviewers', async (req, res) => {
 
     let paperKeywords = [];
     if (req.query.submissionId) {
+      if (!mongoose.Types.ObjectId.isValid(req.query.submissionId)) {
+        return res.status(400).json({ msg: 'Invalid submissionId' });
+      }
       const sub = await Submission.findById(req.query.submissionId).select('keywords');
       if (sub && Array.isArray(sub.keywords)) {
         paperKeywords = sub.keywords;
@@ -411,6 +445,9 @@ router.get('/reviewers', async (req, res) => {
 // @desc    List reviewer assignments for a submission
 router.get('/submissions/:id/reviewers', async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid submission id' });
+    }
     const assignments = await ReviewAssignment.find({ submission: req.params.id })
       .populate('reviewer', 'name email affiliation keywords')
       .sort({ assignedDate: -1 });
@@ -425,11 +462,25 @@ router.get('/submissions/:id/reviewers', async (req, res) => {
 // @desc    Assign a reviewer to a submission
 router.post('/submissions/:id/reviewers', async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid submission id' });
+    }
     const submission = await Submission.findById(req.params.id);
     if (!submission) return res.status(404).json({ msg: 'Submission not found' });
+    if (['rejected', 'published'].includes(submission.status)) {
+      return res.status(400).json({ msg: `Cannot assign reviewers to a ${submission.status} submission` });
+    }
 
-    const { reviewerId, deadlineDays, dueDate } = req.body;
+    const { reviewerId, deadlineDays, dueDate, allowFlagged } = req.body;
     if (!reviewerId) return res.status(400).json({ msg: 'reviewerId is required' });
+    if (!mongoose.Types.ObjectId.isValid(reviewerId)) {
+      return res.status(400).json({ msg: 'Invalid reviewerId' });
+    }
+    if (submission.similarityCheck?.status === 'flagged' && !allowFlagged) {
+      return res.status(400).json({
+        msg: 'Similarity check is flagged. Resolve or pass similarity check before assigning reviewers (or confirm allowFlagged).'
+      });
+    }
 
     const reviewer = await User.findOne({ _id: reviewerId, role: 'reviewer' });
     if (!reviewer) return res.status(400).json({ msg: 'Reviewer not found' });
@@ -601,6 +652,9 @@ router.post('/crossref/export', async (req, res) => {
 // @desc    Update a reviewer's deadline (dueDate)
 router.patch('/review-assignments/:id', async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid review assignment id' });
+    }
     const assignment = await ReviewAssignment.findById(req.params.id);
     if (!assignment) return res.status(404).json({ msg: 'Review assignment not found' });
     const { dueDate } = req.body || {};
@@ -610,6 +664,165 @@ router.patch('/review-assignments/:id', async (req, res) => {
     assignment.dueDate = parsed;
     await assignment.save();
     res.json(assignment);
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server error');
+  }
+});
+
+// @route   DELETE api/admin/review-assignments/:id
+// @desc    Withdraw / remove a reviewer assignment
+router.delete('/review-assignments/:id', async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid review assignment id' });
+    }
+    const assignment = await ReviewAssignment.findById(req.params.id);
+    if (!assignment) return res.status(404).json({ msg: 'Review assignment not found' });
+    await assignment.deleteOne();
+    res.json({ msg: 'Reviewer assignment removed' });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server error');
+  }
+});
+
+// @route   DELETE api/admin/submissions/:id
+// @desc    Delete an unpublished spam/test submission and its GridFS files
+router.delete('/submissions/:id', async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid submission id' });
+    }
+    const submission = await Submission.findById(req.params.id);
+    if (!submission) return res.status(404).json({ msg: 'Submission not found' });
+    if (submission.status === 'published' || submission.articleId) {
+      return res.status(400).json({ msg: 'Delete the published article first before deleting this submission' });
+    }
+
+    const fileIds = [
+      submission.manuscriptFileId,
+      ...(submission.revisionHistory || []).map((r) => r.fileId),
+    ].filter(Boolean);
+
+    for (const fid of fileIds) {
+      try {
+        await getBucket().delete(fid);
+      } catch {
+        // Ignore already-missing GridFS files
+      }
+    }
+
+    await ReviewAssignment.deleteMany({ submission: submission._id });
+    await submission.deleteOne();
+    res.json({ msg: 'Submission deleted' });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server error');
+  }
+});
+
+// @route   PUT api/admin/issues/:id
+// @desc    Edit issue details or set as current issue
+router.put('/issues/:id', async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid issue id' });
+    }
+    const issue = await Issue.findById(req.params.id);
+    if (!issue) return res.status(404).json({ msg: 'Issue not found' });
+
+    const { slug, volume, number, year, season, label, isCurrent } = req.body || {};
+    if (isCurrent) {
+      await Issue.updateMany({ _id: { $ne: issue._id } }, { isCurrent: false });
+    }
+    if (slug !== undefined && String(slug).trim()) issue.slug = String(slug).trim();
+    if (volume !== undefined && Number(volume) > 0) issue.volume = Number(volume);
+    if (number !== undefined && Number(number) > 0) issue.number = Number(number);
+    if (year !== undefined && Number(year) > 0) issue.year = Number(year);
+    if (season !== undefined && String(season).trim()) issue.season = String(season).trim();
+    if (label !== undefined && String(label).trim()) issue.label = String(label).trim();
+    if (isCurrent !== undefined) issue.isCurrent = Boolean(isCurrent);
+
+    await issue.save();
+    res.json(issue);
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server error');
+  }
+});
+
+// @route   DELETE api/admin/issues/:id
+// @desc    Delete an empty issue that has no published articles
+router.delete('/issues/:id', async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ msg: 'Invalid issue id' });
+    }
+    const issue = await Issue.findById(req.params.id);
+    if (!issue) return res.status(404).json({ msg: 'Issue not found' });
+    const count = await Article.countDocuments({ issue: issue._id });
+    if (count > 0) {
+      return res.status(400).json({ msg: `Cannot delete issue containing ${count} published article(s)` });
+    }
+    await issue.deleteOne();
+    res.json({ msg: 'Issue deleted' });
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server error');
+  }
+});
+
+// @route   PUT api/admin/articles/:slug
+// @desc    Update bibliographic metadata (DOI, pages, articleType, articleNumber) of a published article
+router.put('/articles/:slug', async (req, res) => {
+  try {
+    const article = await Article.findOne({ slug: String(req.params.slug) });
+    if (!article) return res.status(404).json({ msg: 'Article not found' });
+
+    const { doi, pages, articleNumber, articleType, licenseUrl } = req.body || {};
+    if (doi !== undefined) article.doi = String(doi).trim();
+    if (pages !== undefined && String(pages).trim()) article.pages = String(pages).trim();
+    if (articleNumber !== undefined && Number(articleNumber) > 0) article.articleNumber = Number(articleNumber);
+    if (articleType !== undefined) article.articleType = normalizeArticleType(articleType);
+    if (licenseUrl !== undefined) {
+      const cleanUrl = String(licenseUrl).trim();
+      if (cleanUrl && !/^https?:\/\//i.test(cleanUrl)) {
+        return res.status(400).json({ msg: 'License URL must begin with http:// or https://' });
+      }
+      article.licenseUrl = cleanUrl;
+    }
+
+    await article.save();
+    res.json(article);
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server error');
+  }
+});
+
+// @route   DELETE api/admin/articles/:slug
+// @desc    Remove a published article and revert any linked Submission to accepted
+router.delete('/articles/:slug', async (req, res) => {
+  try {
+    const article = await Article.findOne({ slug: String(req.params.slug) });
+    if (!article) return res.status(404).json({ msg: 'Article not found' });
+
+    const linkedSubmission = await Submission.findOne({ articleId: article._id });
+    if (linkedSubmission) {
+      linkedSubmission.status = 'accepted';
+      linkedSubmission.articleId = null;
+      await linkedSubmission.save();
+    } else if (article.fileId) {
+      try {
+        await getBucket().delete(article.fileId);
+      } catch {
+        // Ignore already-missing GridFS file
+      }
+    }
+
+    await article.deleteOne();
+    res.json({ msg: 'Article deleted' });
   } catch (err) {
     console.error(err.message);
     res.status(500).send('Server error');
