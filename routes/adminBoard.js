@@ -52,9 +52,9 @@ router.post('/', async (req, res) => {
       active,
     } = req.body || {};
 
-    if (!name || !designation || !field || !affiliation || !country || !email || !profileUrl) {
+    if (!name || !designation || !field || !affiliation || !country || !profileUrl) {
       return res.status(400).json({
-        msg: 'Name, designation, field, complete affiliation/address, country, institutional email, and institutional profile URL are required.',
+        msg: 'Name, designation, field, complete affiliation/address, country, and institutional profile URL are required.',
       });
     }
     if (!/^https?:\/\//i.test(String(profileUrl).trim())) {
@@ -69,7 +69,7 @@ router.post('/', async (req, res) => {
       field: String(field).trim(),
       affiliation: String(affiliation).trim(),
       country: String(country).trim(),
-      email: String(email).trim().toLowerCase(),
+      email: String(email || '').trim().toLowerCase(),
       profileUrl: String(profileUrl).trim(),
       joinedDate: joinedDate ? new Date(joinedDate) : new Date(),
       active: active === undefined ? true : Boolean(active),
@@ -78,7 +78,7 @@ router.post('/', async (req, res) => {
     await member.save();
     res.status(201).json({
       member,
-      warning: hasPersonalEmailDomain(member.email)
+      warning: member.email && hasPersonalEmailDomain(member.email)
         ? 'Note: ISSN India requires official institutional email IDs (personal domains like Gmail/Yahoo may be rejected).'
         : null,
     });
@@ -129,7 +129,7 @@ router.put('/:id', async (req, res) => {
     await member.save();
     res.json({
       member,
-      warning: hasPersonalEmailDomain(member.email)
+      warning: member.email && hasPersonalEmailDomain(member.email)
         ? 'Note: ISSN India requires official institutional email IDs (personal domains like Gmail/Yahoo may be rejected).'
         : null,
     });

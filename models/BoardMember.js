@@ -11,7 +11,7 @@ const BoardMemberSchema = new mongoose.Schema(
     field: { type: String, required: true, trim: true },
     affiliation: { type: String, required: true, trim: true },
     country: { type: String, required: true, trim: true },
-    email: { type: String, required: true, trim: true, lowercase: true },
+    email: { type: String, default: '', trim: true, lowercase: true },
     profileUrl: { type: String, required: true, trim: true },
     joinedDate: { type: Date, default: Date.now },
     active: { type: Boolean, default: true },
