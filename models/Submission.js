@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const AuthorSchema = require('./AuthorSchema');
 
 const STATUSES = ['submitted', 'under_review', 'revision_requested', 'accepted', 'rejected', 'published'];
+const SIMILARITY_STATUSES = ['not_checked', 'sent_for_check', 'passed', 'flagged'];
 
 const SubmissionSchema = new mongoose.Schema({
   title: { type: String, required: true },
@@ -42,10 +43,20 @@ const SubmissionSchema = new mongoose.Schema({
   // over to the published Article's receivedDate/acceptedDate so real
   // articles can show a genuine review timeline (DOAJ recommends this).
   acceptedDate: { type: Date, default: null },
+  similarityCheck: {
+    status: { type: String, enum: SIMILARITY_STATUSES, default: 'not_checked' },
+    provider: { type: String, default: '', trim: true },
+    score: { type: Number, default: null, min: 0, max: 100 },
+    reportUrl: { type: String, default: '', trim: true },
+    notes: { type: String, default: '', trim: true },
+    sentAt: { type: Date, default: null },
+    checkedAt: { type: Date, default: null }
+  },
   ojsSubmissionId: { type: Number, default: null, index: true },
   ojsUrl: { type: String, default: '' }
 }, { timestamps: true });
 
 SubmissionSchema.statics.STATUSES = STATUSES;
+SubmissionSchema.statics.SIMILARITY_STATUSES = SIMILARITY_STATUSES;
 
 module.exports = mongoose.model('Submission', SubmissionSchema);

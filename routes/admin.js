@@ -57,8 +57,39 @@ function slugify(title) {
     .replace(/(^-|-$)/g, '');
 }
 
+function matchesSubmissionSearch(sub, rawQuery) {
+  const tokens = String(rawQuery || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return true;
+  const sim = sub.similarityCheck || {};
+  const haystack = [
+    sub.referenceId,
+    sub.ojsSubmissionId ? `ojs-${sub.ojsSubmissionId} ${sub.ojsSubmissionId}` : '',
+    sub.title,
+    sub.abstract,
+    sub.articleType,
+    sub.status,
+    sub.status ? sub.status.replace(/_/g, ' ') : '',
+    sim.status,
+    sim.status ? sim.status.replace(/_/g, ' ') : '',
+    sim.provider,
+    sim.score !== null && sim.score !== undefined ? `${sim.score}%` : '',
+    sim.notes,
+    ...(sub.keywords || []),
+    ...(sub.authors || []).flatMap((a) => [a.name, a.affiliation, a.country, a.email]),
+    sub.correspondingAuthor?.name,
+    sub.correspondingAuthor?.email,
+    sub.correspondingAuthor?.phone,
+    ...(sub.notes || []).map((n) => n.text),
+    sub.submittedDate ? new Date(sub.submittedDate).toISOString().slice(0, 10) : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  return tokens.every((t) => haystack.includes(t));
+}
+
 // @route   GET api/admin/submissions
-// @desc    List submissions, optional ?status= filter
+// @desc    List submissions, optional ?status= and ?q= multi-term filter
 router.get('/submissions', async (req, res) => {
   try {
     const filter = {};
@@ -66,6 +97,9 @@ router.get('/submissions', async (req, res) => {
     const submissions = await Submission.find(filter)
       .populate('assignedEditor', 'name email')
       .sort({ submittedDate: -1 });
+    if (req.query.q && String(req.query.q).trim()) {
+      return res.json(submissions.filter((s) => matchesSubmissionSearch(s, req.query.q)));
+    }
     res.json(submissions);
   } catch (err) {
     console.error(err.message);
@@ -153,6 +187,81 @@ router.patch('/submissions/:id', async (req, res) => {
       );
     }
 
+    res.json(submission);
+  } catch (err) {
+    console.error(err.message);
+    res.status(500).send('Server error');
+  }
+});
+
+// @route   PATCH api/admin/submissions/:id/similarity
+// @desc    Record pre-review similarity / plagiarism check screening status & percentage
+router.patch('/submissions/:id/similarity', async (req, res) => {
+  try {
+    const submission = await Submission.findById(req.params.id);
+    if (!submission) return res.status(404).json({ msg: 'Submission not found' });
+
+    const { status, provider, score, reportUrl, notes } = req.body || {};
+    const validStatuses = Submission.SIMILARITY_STATUSES || ['not_checked', 'sent_for_check', 'passed', 'flagged'];
+    if (!status || !validStatuses.includes(status)) {
+      return res.status(400).json({ msg: `status must be one of ${validStatuses.join(', ')}` });
+    }
+
+    let cleanScore = null;
+    if (score !== undefined && score !== null && score !== '') {
+      const n = Number(score);
+      if (!Number.isFinite(n) || n < 0 || n > 100) {
+        return res.status(400).json({ msg: 'Similarity score must be a percentage between 0 and 100' });
+      }
+      cleanScore = Math.round(n * 10) / 10;
+    }
+
+    const cleanReportUrl = String(reportUrl || '').trim();
+    if (cleanReportUrl && !/^https?:\/\//i.test(cleanReportUrl)) {
+      return res.status(400).json({ msg: 'Report URL must begin with http:// or https://' });
+    }
+
+    const prev = submission.similarityCheck || {};
+    const cleanProvider = String(provider !== undefined ? provider : prev.provider || '').trim();
+    const cleanNotes = String(notes !== undefined ? notes : prev.notes || '').trim();
+    const now = new Date();
+
+    let sentAt = prev.sentAt || null;
+    let checkedAt = prev.checkedAt || null;
+    if (status === 'sent_for_check') {
+      sentAt = now;
+    } else if (status === 'passed' || status === 'flagged') {
+      if (!sentAt) sentAt = now;
+      checkedAt = now;
+    } else if (status === 'not_checked') {
+      sentAt = null;
+      checkedAt = null;
+      cleanScore = null;
+    }
+
+    submission.similarityCheck = {
+      status,
+      provider: cleanProvider,
+      score: cleanScore,
+      reportUrl: cleanReportUrl,
+      notes: cleanNotes,
+      sentAt,
+      checkedAt,
+    };
+
+    if (!submission.assignedEditor) {
+      submission.assignedEditor = req.editor.id;
+    }
+
+    const scoreSuffix = cleanScore !== null ? ` (${cleanScore}% similarity)` : '';
+    const providerSuffix = cleanProvider ? ` via ${cleanProvider}` : '';
+    const noteSuffix = cleanNotes ? ` — ${cleanNotes}` : '';
+    submission.notes.push({
+      by: req.editor.id,
+      text: `Similarity check: ${status.replace(/_/g, ' ')}${scoreSuffix}${providerSuffix}${noteSuffix}`,
+    });
+
+    await submission.save();
     res.json(submission);
   } catch (err) {
     console.error(err.message);
@@ -515,7 +624,7 @@ router.get('/overview', async (req, res) => {
     const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
     const [submissions, reviewers, assignments, boardMembers] = await Promise.all([
-      Submission.find({}).select('title referenceId status articleType submittedDate acceptedDate').lean(),
+      Submission.find({}).select('title referenceId status articleType similarityCheck submittedDate acceptedDate').lean(),
       User.find({ role: 'reviewer' }).select('name email affiliation country keywords createdAt').lean(),
       ReviewAssignment.find({})
         .populate('submission', 'title referenceId status submittedDate')
@@ -537,6 +646,12 @@ router.get('/overview', async (req, res) => {
       'Review Article': 0,
       'Perspective Article': 0,
     };
+    const bySimilarity = {
+      not_checked: 0,
+      sent_for_check: 0,
+      passed: 0,
+      flagged: 0,
+    };
 
     const decisionDaysList = [];
     const monthBuckets = new Map();
@@ -555,6 +670,11 @@ router.get('/overview', async (req, res) => {
       }
       const normType = normalizeArticleType(s.articleType);
       byArticleType[normType] = (byArticleType[normType] || 0) + 1;
+
+      const simStatus = s.similarityCheck?.status || 'not_checked';
+      if (Object.prototype.hasOwnProperty.call(bySimilarity, simStatus)) {
+        bySimilarity[simStatus] += 1;
+      }
 
       if (s.submittedDate) {
         const sd = new Date(s.submittedDate);
@@ -671,6 +791,7 @@ router.get('/overview', async (req, res) => {
         activePipeline: byStatus.submitted + byStatus.under_review + byStatus.revision_requested + byStatus.accepted,
         byStatus,
         byArticleType,
+        bySimilarity,
         acceptanceRate,
         avgDecisionDays,
         monthlyTrend: Array.from(monthBuckets.values()),
